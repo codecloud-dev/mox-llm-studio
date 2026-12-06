@@ -8,6 +8,7 @@
 //!
 //! 全部零三方依赖、纯逻辑，便于桌面（Tauri）、Android、WebAssembly 多端复用。
 
+pub mod cli;
 pub mod engine;
 pub mod server;
 pub mod tuning;

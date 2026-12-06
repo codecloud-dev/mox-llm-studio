@@ -2,8 +2,8 @@
 name = "mox-llm-studio"
 version = "0.1.0"
 edition = "2021"
-description = "MoX 本地大模型工作台：多引擎推理（llama.cpp / MLC WebGPU / ONNX GenAI）+ 推理时特调（不改权重）+ GUI，服务 moxsh-terminal 端侧 AI。"
-license = "Apache-2.0"
+description = "MoX 本地大模型工作台：多引擎推理 + 推理时特调（不改权重）+ GUI，通用服务。"
+license = "MIT"
 repository = "https://github.com/codecloud-dev/mox-llm-studio"
 readme = "README.md"
 
@@ -11,6 +11,10 @@ readme = "README.md"
 name = "mox_llm_studio"
 crate-type = ["rlib"]
 
-# 核心为纯逻辑：引擎抽象 / 推理时特调配置 / 启动参数生成 / 端点对接。
-# 零三方依赖，便于 NDK / WebAssembly / 桌面多端复用，且 cargo test 零网络。
+# 核心与 CLI 零三方依赖（参数解析/校验/计划生成全自研），
+# 便于桌面（Tauri）、Android、WebAssembly 多端复用，cargo test 零网络。
 [dependencies]
+
+[[bin]]
+name = "moxllm"
+path = "src/bin/moxllm.rs"
