@@ -44,7 +44,7 @@ It is not limited to moxsh — it is a **general-purpose local inference workben
 
 > Not a single byte of the original model changes. All speed and quality control happens **at inference time**.
 
-- **Speculative decoding**: draft model / EAGLE-3 / DFlash / n-gram, target verifies in one pass, lossless 2–6x;
+- **Speculative decoding**: draft model / EAGLE-3 / DFlash / n-gram, target verifies in one pass while keeping the target distribution (exact flags in [engines.md](docs/engines.md));
 - **Adaptive sampling**: token-level dynamic temperature / top-k / top-p / min-p (Precision/Creative/Balanced);
 - **Prompt cache**: reuse KV Cache of system/skill prompts, lower time-to-first-token for agents;
 - **Flash Attention**: lower KV Cache footprint, longer context at the same memory.

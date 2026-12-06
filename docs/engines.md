@@ -1,125 +1,181 @@
-# 推理引擎实测笔记
+# 推理引擎参考笔记
 
-> 本文基于联网调研 + llama.cpp 源码（master）研究，记录各引擎的真实能力边界，
-> 作为 mox-llm-studio 引擎适配的实现依据。数据会随上游版本变化，标注日期 2026-12。
+> 本文记录 mox-llm-studio 适配各引擎时用到的**真实参数、命令与能力边界**。
+> 事实以 2026-12 抓取的上游源码与文档为准，每条关键事实附来源；上游改动快，命令复制前先看来源链接。
+> 标注「未核验」的项表示未从一手源码确认，不作为实现依据。
 
-## llama.cpp（首选底座）
+## 1. 总览：三条路线，各自的角色
 
-- 纯 C/C++，MIT，10 万+ star；CPU + CUDA / ROCm / Metal / Vulkan / SYCL / NPU 全后端；
-- GGUF 量化格式（Q4_K_M 等），低内存占用是核心优势；
-- 2026 年统一为 `llama`（子命令 `cli` / `server`）结构；`llama-server` 自带 OpenAI 兼容端点与 Web UI。
+| 引擎 | 路线 | 核心产物 | 擅长 | 在本项目中的位置 |
+| --- | --- | --- | --- | --- |
+| llama.cpp | 通用推理底座 | GGUF 量化模型 | 全平台、CPU 优化最成熟、推测解码最全 | 首选底座，`serve` 计划的生产者 |
+| llamafile | 单文件分发 | 自启动可执行文件 | 免安装、CPU 单文件跑模型 | 打包管线的参考原型 |
+| MLC LLM | 编译先行 | 按设备预编译的模型库 | WebGPU / 移动端 / 跨 GPU | 浏览器与移动端的参考实现 |
+| ONNX Runtime GenAI | 生态集成 | ONNX 模型 | Windows NPU / DirectML / OpenVINO | Windows NPU 场景的备选适配器 |
 
-### 实测支持的 OpenAI 兼容路由（源码 `tools/server`）
+四者的共同点是都能提供或接近 OpenAI 兼容接口，差异在于**什么在编译期决定、什么在运行期可调**，这正是本项目「多引擎抽象 + 推理时特调」的分界依据。
 
-```
-/v1/chat/completions  /v1/completions  /v1/embeddings  /v1/models
-/v1/health  /v1/tokenize  /v1/rerank  /v1/responses  /v1/messages
-```
+## 2. llama.cpp：参数体系与可复制命令
 
-### 推理时特调参数（源码 + docs/speculative.md 确认）
+### 2.1 声明式参数表：`common_arg` 与 `LLAMA_ARG_*`
 
-| 能力 | 参数 | 说明 |
-| --- | --- | --- |
-| 上下文 | `-c / --ctx-size` | 越大占 KV Cache 越多 |
-| CPU 线程 | `-t / --threads` | 纯 CPU 推理设核数或略低 |
-| 采样 | `--temp --top-k --top-p --min-p --repeat-penalty` | 全部推理时可调 |
-| prompt 缓存 | `--cache-prompt` | 复用 system/技能提示词 KV |
-| Flash Attention | `--flash-attn / -fa` | 降 KV Cache 30–50% |
-| 推测解码 | `-md <draft.gguf> --spec-type draft` | 独立草稿模型 |
-| EAGLE-3 | `--spec-type draft-eagle3` | 特征级草稿，接受率更高 |
-| DFlash/DSpark/MTP | `--spec-type draft-dflash / draft-dspark / mtp` | 块扩散草稿 |
-| n-gram | `--spec-type ngram --draft-n N` | 免草稿，从 prompt 找 n-gram |
-| 并发 | `--parallel N` | 多路并行，每路独立上下文 |
+llama.cpp 的参数定义在 `common/arg.cpp`，用 `common_arg(name).set_env("LLAMA_ARG_XXX")` 把短名、长名、环境变量名绑在同一处；解析时命令行优先于环境变量，布尔参数自动支持反向变量 `LLAMA_ARG_NO_*`。[来源](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/common/arg.cpp)
 
-推测解码"无损"指输出仍服从目标模型分布（modified rejection sampling），
-但非逐字节一致：长序列下不同 CUDA kernel / 浮点误差会略有差异。
-
-## MLC LLM（WebGPU / 移动端）
-
-- TVM 编译路线，把模型预编译成各 GPU 后端产物（Vulkan / Metal / WebGPU）；
-- 跨平台移动参考实现，与 moxwebgpu 的 WebGPU 路线天然契合；
-- 自带 OpenAI 兼容 REST 端点；编译期开销是代价。
-
-## ONNX Runtime GenAI（Windows NPU）
-
-- 微软跨平台推理运行时，驱动 Foundry Local / Windows ML / VS Code AI Toolkit；
-- 后端覆盖 CPU / CUDA / DirectML / TensorRT-RTX / OpenVINO / QNN / WebGPU；
-- 适合 Windows NPU 与 ONNX 工作流；OpenAI 兼容需适配层。
-
-## 选型决策（GUI 引擎页的默认建议）
-
-- 桌面 CPU / 无独显 → llama.cpp（GGUF，Q4_K_M，开 `--cache-prompt`）
-- NVIDIA 独显 → llama.cpp（`-ngl` 全部卸载）或 vLLM 系（多并发服务）
-- Apple Silicon → llama.cpp（Metal）或 MLC LLM（Metal 编译产物）
-- Windows NPU 笔记本 → ONNX Runtime GenAI（DirectML/QNN）
-- 浏览器内 / 移动 Web → MLC LLM（WebGPU）
-
-## 速度量级参考（64GB DDR5 + Qwen2.5-7B Q4_K_M，纯 CPU）
-
-| 引擎 | 单请求 | 8 并发 | 峰值内存 |
+| 短名 | 长名 | 环境变量 | 用途 |
 | --- | --- | --- | --- |
-| Ollama | 12–15 tok/s | 稳定 | 5.8GB |
-| llama.cpp | 15–18 tok/s | 较高 | 5.2GB |
-| vLLM | 18–20 tok/s | 优秀 | 7.5GB |
+| `-t` | `--threads` | `LLAMA_ARG_THREADS` | 生成线程数 |
+| `-c` | `--ctx-size` | `LLAMA_ARG_CTX_SIZE` | 上下文窗口 |
+| `-n` | `--predict` | `LLAMA_ARG_N_PREDICT` | 最大生成 token |
+| `-b` | `--batch-size` | `LLAMA_ARG_BATCH` | 逻辑 batch |
+| `-ub` | `--ubatch-size` | `LLAMA_ARG_UBATCH` | 物理 ubatch |
+| — | `--temp` | `LLAMA_ARG_TEMPERATURE` | 采样温度 |
+| — | `--top-k` | `LLAMA_ARG_TOP_K` | top-k 采样 |
+| — | `--top-p` | `LLAMA_ARG_TOP_P` | top-p 采样 |
+| — | `--min-p` | `LLAMA_ARG_MIN_P` | min-p 采样 |
+| — | `--flash-attn` | `LLAMA_ARG_FLASH_ATTN` | Flash Attention 开关 |
 
-（来自公开实测，仅作量级参考；实际随硬件/温度/prompt 长度大幅波动。）
+**对 moxllm 的启示**：参数名、默认值、环境变量名应该集中在一处声明，由同一份表生成 `--help` 与解析逻辑；环境变量做默认值、命令行覆盖。这套做法已经在 `src/cli.rs` 的 `MOX_LLM_*` 实现中沿用。
 
-## CLI 设计参考（来自 llama.cpp 源码）
+> `--model → LLAMA_ARG_MODEL` 在抓取的 `arg.cpp` 片段中未出现，但官方 Docker Compose 示例确认该环境变量有效；写示例时优先引用已验证的用法。[来源](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md)
 
-`moxllm` 的命令行设计直接参考 llama.cpp `tools/cli` + `common/arg.cpp` 的成熟做法：
+### 2.2 server：OpenAI 兼容端点、监听与并发
 
-| llama.cpp 机制 | 源码位置 | moxllm 对应实现 |
+`llama-server` 明确标注 OpenAI 兼容的端点只有四个：`GET /v1/models`、`POST /v1/completions`、`POST /v1/chat/completions`、`POST /v1/embeddings`。[来源](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md)
+
+需要注意的边界：
+
+- `/v1/rerank`、`/v1/reranking` 是内部 `/reranking` 的别名，文档明确写着**不是 OpenAI 兼容**；`/v1/health` 是健康检查别名，公开无需 API key。不要把 `/v1/rerank` 写进 OpenAI 兼容清单。
+- 监听默认是 `127.0.0.1:9931`（**不是 8080**），另有 `--reuse-port`、`--api-prefix PREFIX`。本项目生成启动计划时显式指定 `-p 8080`，是为了对齐 moxsh-terminal 的 Local 端点约定。
+- 并发由 `-np/--parallel`（默认 -1 自动）、continuous batching（默认开，`--no-cont-batching` 关闭）、统一 KV cache（`-kvu`）三者共同决定，另有 `--threads-http`。
+- 生成线程与 prompt/batch 线程可分开：`-t` 与 `-tb/--threads-batch`；草稿模型还有 `--spec-draft-threads/-td`。
+- prompt 缓存默认开启（`--cache-prompt`），`-cram/--cache-ram` 默认 8192 MiB，`-sps/--slot-prompt-similarity` 默认 0.10。本项目「技能提示词 KV 复用」对齐这套语义。
+
+### 2.3 推测解码：参数名以最新源码为准
+
+早期笔记里的 `--spec-type draft`、`--spec-type mtp`、`--draft-n N` **都不是合法参数**，复制后会直接报错。当前源码的正确写法如下。[来源](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/docs/speculative.md)
+
+- 草稿模型：`--spec-draft-model`、`-md`、`--model-draft`；HF 仓库用 `--spec-draft-hf/-hfd`。不存在独立的 `--draft` 开关。
+- 推测方式 `--spec-type` 的合法值包括 `none`、`draft-simple`、`draft-eagle3`、`draft-dflash`、`draft-dflash2`、`draft-dspark`、`draft-lilicorr`、`draft-mtp`、`ngram-cache`、`ngram-simple`、`ngram-map-k`、`ngram-map-k4v`、`ngram-mod`；可用逗号组合，`--spec-default` 启用 `ngram-mod`。
+- 草稿长度：`--spec-draft-n-max`（默认 3）、`--spec-draft-n-min`、接受阈值 `--spec-draft-p-split`（默认 0.10）。没有 `--draft-n`。
+- 草稿模型卸载层数：`--spec-draft-ngl/-ngld`。
+
+可直接复制的例子：
+
+```bash
+# EAGLE-3：需要先用 convert_hf_to_gguf.py --target-model-dir 转换草稿模型
+llama-server -m Qwen3-4B.gguf -md Qwen3-4B-eagle3.gguf --spec-type draft-eagle3
+
+# DFlash：块扩散草稿，配合 flash attention
+llama-server -m model.gguf -md draft.gguf --spec-type draft-dflash \
+  --spec-draft-n-max 15 -fa on --jinja
+
+# n-gram：无需草稿模型，CPU 场景最实际的入口
+llama-server -m model.gguf --spec-type ngram-simple --spec-draft-n-max 64
+```
+
+「无损」指输出仍服从目标模型分布（modified rejection sampling），但不代表逐字节一致：长序列下不同 kernel 与浮点误差会有差异。
+
+### 2.4 编译期后端 vs 运行期开关
+
+后端是编译期决定的，构建时可多后端共存；卸载层数与采样则是运行期的。[来源](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/docs/build.md)
+
+| 决策阶段 | 项目 | 典型开关 |
 | --- | --- | --- |
-| 声明式参数表 `common_arg(name).set_env("LLAMA_ARG_*")` | `common/arg.cpp:1434+` | `src/cli.rs::parse` 的 match 表 + 环境变量默认值 |
-| 环境变量覆盖，命令行优先 | `common/arg.cpp:114` `getenv(env)` | `MOX_LLM_*` 作默认值，argv 覆盖 |
-| 反向布尔变量 `LLAMA_ARG_NO_*` | `common/arg.cpp:107` `string_replace_all` | 预留（当前 CLI 无布尔开关） |
-| 短名/长名双写（`-t`/`--threads`） | `tools/cli/README.md` 参数表 | `-m`/`--model`、`-p`/`--port` 等 |
-| 帮助文本自动从参数表生成 | `llama-gen-docs` | `help_text()` 从同一份注册表拼装 |
+| 编译期 | GPU 后端 | `-DGGML_CUDA=ON`、`-DGGML_VULKAN=ON`、`-DGGML_HIP=ON -DGPU_TARGETS=gfx...`；Metal 在 macOS 默认开，用 `-DGGML_METAL=OFF` 关 |
+| 编译期 | CPU 加速 | `-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS`、`-DGGML_NATIVE=ON/OFF`、`-DGGML_CPU_KLEIDIAI=ON` |
+| 编译期 | 更多后端 | MUSA / HRX / CANN / OpenCL / WebGPU；`GGML_BACKEND_DL` 可编成动态加载 |
+| 运行期 | 设备选择 | `--device`、`--list-devices`、`--device none` 禁用 GPU |
+| 运行期 | 卸载层数 | `-ngl/--n-gpu-layers` |
+| 运行期 | 采样 / 上下文 / KV 量化 / 推测 | 见 2.2、2.3 |
 
-### 为什么值得抄这套
+`GGML_ACCELERATE`、`GGML_SYCL`、`GGML_OPENVINO` 在一手构建页没有精确 `-D` 示例（Mac Accelerate 描述为默认启用），不要写成确定命令。
 
-1. **声明式 > 命令式**：参数名/默认值/环境变量名集中在一处，不会散落各处导致文档与代码不一致；
-2. **环境变量优先做默认值**：CI / systemd / Docker 里改环境变量就能改配置，不用改命令行；
-3. **零三方依赖**：llama.cpp 自己实现 `common_arg`，我们也零依赖（纯 Rust match），Android/浏览器都能用。
+**分界线**：后端编译、量化格式转换在编译期；卸载层数、采样、上下文、KV cache 量化、推测解码开关在运行期。`GGML_BACKEND_DL` + 运行时 `--device` 可以模糊这条线，但产物仍需在编译期准备好。
 
-### 引擎类别的 CLI 形态参考
+### 2.5 从零到 CPU 推理的最短命令链
 
-- **llama.cpp**：`llama-cli`（一次性/交互推理）+ `llama-server`（OpenAI 服务），一套参数表两用 → 我们的 `serve` / `run` 沿用；
-- **llamafile**：把引擎 + 模型打成单个可执行文件，自带 HTTP 服务，双击即跑 → 值得做进未来的打包管线；
-- **MLC LLM**：`mlc_llm serve` / `mlc_llm chat`，编译期产物 + 运行时分离 → 对应我们的"编译态模型 + 启动计划"。
+```bash
+cmake -B build && cmake --build build --config Release -j 8
+./build/bin/llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF
+```
 
-## llamafile：CPU 单文件推理参考
+第二条命令连模型下载都省了。带 GPU 支持的构建想强制 CPU，用 `--n-gpu-layers 0` 或 `--device none`，不需要换二进制。CPU 调优最小集是 `-t <核数> -c <上下文> -fa on`。[来源](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/README.md)、[构建页](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/docs/build.md)
 
-llamafile（Mozilla Builders / Mozilla.ai，Apache-2.0）是用户提到的"CPU 项目"原型：
-把 **llama.cpp + 模型 + Cosmopolitan Libc** 压成**单个可执行文件**，双击即跑、免安装、跨 OS/CPU 架构。
+## 3. llamafile：单文件分发的工程细节
 
-### 三个值得抄的设计
+llamafile 把 llama.cpp、模型权重与 Cosmopolitan Libc 打成一个自启动可执行文件，跨平台、免安装。[技术细节](https://docs.mozilla.ai/llamafile/reference/technical_details)
 
-1. **运行时 CPU 特性探测**（`llamafile/check_cpu.c`）：
-   用 `__attribute__((constructor(101)))` 在 C++ 动态分配内存**之前**检查 SSE3 / SSSE3 / AVX / AVX2；
-   缺特性直接报错退出，并给友好提示："2017 后 AMD / 2013 后 Intel 通常可用"。
-   → 对我们的启示：启动器应先探测 CPU 能力，再决定加载哪个量化档/后端，避免直接崩溃。
-2. **两层 CLI**（`docs/cli_arguments.md`）：
-   wrapper 层（`--server` / `--chat` / `--cli` / `--gpu`）+ 透传层（llama.cpp 原生参数）；
-   帮助按模式分视图（`--help` / `--server --help` / `--chat --help` / `--cli --help`）。
-   → 对应我们的 `serve` / `run` 子命令 + 引擎参数透传。
-3. **模型与引擎同封**：单文件自带模型，彻底消除"环境配置"门槛。
-   → 未来的打包管线可借鉴（对应 moxsh-proot 的资产分发经验）。
+- **免安装的本质**是 APE（Actually Portable Executable）+ `mmap()`：启动时释放 8KB loader，映射可执行文件与权重；权重 ZIP 做页对齐后可直接把指针交给 GPU。页对齐需要自写约 500 行 zipalign 代码，工程难点在这里，不在推理算法。
+- **CPU 特调是运行时分派**：当前源码 `llamafile/sgemm.cpp` 的 `GemmFuncs` 用 `X86_HAVE(AVX/FMA/AVX2/AVX512F/VNNI/BF16)` 在 avx → fma → avx2 → avxvnni → avx512f → zen4 之间选择；ARM 用 `getauxval(AT_HWCAP)` 选 arm80/arm82；可用 `LLAMAFILE_DISABLE_SGEMM` 关闭。[来源](https://raw.githubusercontent.com/mozilla-ai/llamafile/main/llamafile/sgemm.cpp)
+- **精度补偿**：tinyBLAS 用 Kahan 求和抑制 F32/F16/BF16 舍入误差增长，这是手写 matmul 能实用的关键。[来源](https://deepwiki.com/mozilla-ai/llamafile/4.2-cpu-backend)
+- **CPU 要求**：当前支持文档要求 AMD64 至少支持 AVX，LAM/AVX512/AVX2/FMA/F16C/VNNI 按条件启用；ARM64 需 ARMv8a 以上。[来源](https://docs.mozilla.ai/llamafile/reference/support)
 
-### 与本项目目标的关系
+> 早期笔记写的 `check_cpu.c` + `__attribute__((constructor(101)))` + 「缺 SSE3 报错退出」是旧版机制，当前 0.10.x 源码中未核验到，不应作为现状写进文档。
 
-llamafile 证明了"CPU 跑大模型"在工程上完全可行——关键是量化（Q4_K_M/Q8_0）+ CPU 特性利用 + 单文件分发。
-mox-llm-studio 的差异化在于**多引擎调度 + 推理时特调**（推测解码/自适应采样），
-把 llamafile 的"能跑"推进到"又快又保质、且能在 GPU/NPU 上继续翻几倍"。
+**两层 CLI** 是值得借鉴的设计：wrapper 层提供 `--server` / `--chat` / `--cli` / `--gpu MODE` 等，透传层直接接受 llama.cpp 原生参数；帮助按模式分视图（`--help` / `--server --help` / `--chat --help` / `--cli --help`）。[来源](https://github.com/xiv3r/llamafile/blob/main/docs/cli_arguments.md)
 
-## MLC LLM：编译态与运行态分离参考
+```bash
+./model.llamafile                          # 默认 chat + 8080 server
+./model.llamafile --cli -p "..."           # 一次性 CLI 推理
+./model.llamafile --server --host 0.0.0.0 --port 8080
+./model.llamafile --gpu disable            # 强制 CPU
+```
 
-MLC LLM（mlc-ai，Apache-2.0）源码研究（`python/mlc_llm/cli/`）：
+**对 moxllm 的启示**：`serve` / `run` 子命令 + 引擎参数透传对应两层 CLI；启动器应在加载前探测 CPU 能力，再决定量化档与后端，而不是崩了再处理。
 
-- **子命令体系**：`compile` / `convert_weight` / `gen_config` / `chat` / `serve` / `check_device` / `package`；
-  主入口 `__main__.py` 按子命令**懒加载**对应模块（用到才 import，启动快）。
-  → 对应我们的 `engines` / `tune-list` / `serve` / `run` 子命令设计。
-- **编译态与运行态分离**：权重转换 + 编译（`compile`）产出平台产物，`serve`/`chat` 只加载产物。
-  → 对应我们的"引擎注册表（能力描述）+ 启动计划（运行时）"分层。
-- **设备检查**：`check_device` 子命令显式暴露后端探测。
-  → 与 llamafile 的 CPU 探测同理，启动器应先探测再选后端。
+## 4. MLC LLM：编译态与运行态分离
+
+MLC LLM 用 TVM 把模型预编译成按设备命名的模型库，运行态只加载产物。[编译文档](https://raw.githubusercontent.com/mlc-ai/mlc-llm/main/docs/compilation/compile_models.rst)
+
+**注册的 CLI 子命令**只有 `compile` / `convert_weight` / `gen_config` / `chat` / `serve` / `package` / `calibrate` / `router`，主入口按子命令懒加载。[来源](https://raw.githubusercontent.com/mlc-ai/mlc-llm/main/python/mlc_llm/__main__.py)
+
+> `check_device` **不是**注册的 CLI 子命令，只有内部设备探测模块 `python/mlc_llm/cli/check_device.py`。早期笔记把它列成子命令是错的。[来源](https://raw.githubusercontent.com/mlc-ai/mlc-llm/main/python/mlc_llm/cli/check_device.py)
+
+编译与运行各有各的参数，量化在编译阶段是强制项：
+
+```bash
+# 编译：输入是 mlc-chat-config.json，产物按设备命名；--output 必填
+mlc_llm compile ./dist/Llama-2-7b-chat-hf-q4f16_1-MLC/mlc-chat-config.json \
+  --device cuda -o dist/libs/llama-2-7b-q4f16_1-cuda.so
+
+# 权重转换与模型编译是两步，量化在转换阶段强制
+mlc_llm convert_weight <config> --quantization q4f16_1 -o <output>
+
+# 运行：--model-lib 加载编译产物，--overrides 调整运行期配置
+mlc_llm chat Llama-2-7b-chat-hf-q4f16_1-MLC --model-lib <path> --device cuda:0
+mlc_llm serve Llama-2-7b-chat-hf-q4f16_1-MLC --model-lib <path> --host 127.0.0.1 --port 8000
+```
+
+`serve` 默认端口是 **8000**，提供 `GET /v1/models`、`POST /v1/chat/completions`（`/docs` 列出全部）。运行态 `--overrides` 可调整 `context_window_size`、`prefill_chunk_size`、`sliding_window_size`、`tensor_parallel_shards`；`--speculative-mode` 支持 `disable/small_draft/eagle/medusa`。[REST 文档](https://raw.githubusercontent.com/mlc-ai/mlc-llm/main/docs/deploy/rest.rst)
+
+> 参数名 `--model-lib-path` / `--model-id` 未核验，当前源码是 `--model-lib` + 位置参数 `MODEL`。
+
+**对 moxllm 的启示**：引擎注册表描述能力、启动计划描述运行时配置，两者的分层与 MLC 的编译态/运行态分离一致。
+
+## 5. 推理时特调：能调什么、什么要重编译
+
+| 维度 | 可调时机 | 具体项 |
+| --- | --- | --- |
+| 采样 | 运行时 | temperature / top_k / top_p / min_p、repeat / presence / frequency penalty |
+| KV cache 量化 | 运行时 | `-ctk` / `-ctv`，可选 f32/f16/bf16/f8_e4m3/q8_0/q4_0/q4_1/iq4_nl/q5_0/q5_1，默认 f16 |
+| Flash Attention | 运行时 | `-fa/--flash-attn [on\|off\|auto]`，降低 KV 占用（具体降幅未核验，不写百分比） |
+| 上下文窗口 | 运行时 | `-c/--ctx-size`，但受模型训练上限约束（`0` 从模型读） |
+| 推测解码 | 运行时 | `--spec-type`、`-md`、`--spec-draft-n-max`、`--spec-draft-threads`；部分 draft 模型需先转换 |
+| 卸载层数 | 运行时 | `-ngl`，决定多少层放到 GPU |
+| GPU/CPU 后端 | 编译期 | `-DGGML_*`；`GGML_BACKEND_DL` 可动态加载、`--device` 运行时选择 |
+| 模型量化格式 | 编译/转换期 | GGUF 量化在转换阶段定；MLC 的量化在 `convert_weight` 阶段强制 |
+
+**结论**：本项目「推理时特调不改权重」的边界是站得住的——采样、KV 量化、上下文、推测开关、卸载层数都在运行时；只有后端与权重格式属于编译/转换期决策。
+
+## 6. 选型建议
+
+| 场景 | 推荐 | 理由 |
+| --- | --- | --- |
+| 桌面 CPU / 无独显 | llama.cpp（GGUF Q4_K_M，`--cache-prompt`） | 纯 CPU 构建无需 GPU SDK，量化后内存占用低 |
+| NVIDIA 独显 | llama.cpp（`-ngl` 全量卸载） | 后端编译期开启 CUDA，运行期控制层数 |
+| Apple Silicon | llama.cpp（Metal）或 MLC LLM（Metal 编译产物） | Metal 在 macOS 默认开启 |
+| Windows NPU | ONNX Runtime GenAI（DirectML/QNN） | 生态集成度高 |
+| 浏览器 / 移动 Web | MLC LLM（WebGPU 编译产物） | 与 moxwebgpu 的 WebGPU 路线契合 |
+| 免安装单文件分发 | llamafile 打包 | APE + mmap，双击即跑 |
+
+> 早期笔记里有一张「Ollama / llama.cpp / vLLM 速度量级」表，因缺少可追溯的一手来源已移除。性能数据受硬件、温度、prompt 长度影响极大，需要在目标机器上实测后再写具体数字。

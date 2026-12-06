@@ -59,10 +59,12 @@ moxsh-terminal 的 AI 插件已经接通 5 家云端服务商（DeepSeek / 智�
 
 > 原模型文件一个字节都不动。所有加速与质量控制都在**推理阶段**完成。
 
-- **推测解码**：草稿模型 / EAGLE-3 / DFlash / n-gram，目标模型一次前向验证，无损加速 2–6x；
+- **推测解码**：草稿模型 / EAGLE-3 / DFlash / n-gram，目标模型一次前向验证，输出仍服从目标分布（参数名与写法见 [engines.md](docs/engines.md)）；
 - **自适应采样**：token 级动态 temperature / top-k / top-p / min-p（Precision/Creative/Balanced 档位）；
 - **Prompt 缓存**：Agent 技能提示词的 KV Cache 复用，降首 token 延迟；
 - **Flash Attention**：降 KV Cache 占用，同显存换更长上下文。
+
+哪些在运行时可调、哪些必须编译期决定，[engines.md 第 5 节](docs/engines.md#5-推理时特调能调什么什么要重编译)有明确分界表。
 
 ### 3. 核心零依赖、多端复用
 
