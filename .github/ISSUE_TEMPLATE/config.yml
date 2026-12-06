@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "🔐 报告安全漏洞（请勿公开发帖）"
+    url: "https://github.com/codecloud-dev/mox-llm-studio/security/advisories/new"
+    about: "走 SECURITY.md 的私密渠道，不要在公开 Issue 里贴细节或 PoC。"
+  - name: "🔍 先搜搜有没有重复 / Search first"
+    url: "https://github.com/codecloud-dev/mox-llm-studio/issues"
+    about: "提交前可以先看看有没有重复的 issue。"

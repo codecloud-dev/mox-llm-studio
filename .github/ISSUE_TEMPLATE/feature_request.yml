@@ -1,0 +1,58 @@
+name: "💡 功能建议"
+description: "提议新引擎、新特调能力或界面改进"
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        核心与 CLI 当前零三方依赖，便于多端复用。新增依赖请先说明必要性。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题
+      description: 目前什么场景下不方便？
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的方案
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: layer
+    attributes:
+      label: 相关范围
+      options:
+        - label: 核心 / 计划生成
+          required: false
+        - label: CLI（moxllm）
+          required: false
+        - label: 推理引擎接入
+          required: false
+        - label: GUI
+          required: false
+        - label: 文档 / 构建
+          required: false
+
+  - type: checkboxes
+    id: deps
+    attributes:
+      label: 依赖取舍
+      options:
+        - label: 可以保持零三方依赖
+          required: false
+        - label: 需要新增依赖，我会说明理由与许可证
+          required: false
+
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索并确认没有重复的功能建议
+          required: true
