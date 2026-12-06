@@ -5,7 +5,7 @@
 //!
 //! 参数名对齐 llama.cpp 实测 CLI（docs/engines.md）：
 //!   -m 模型 / -c 上下文 / -t 线程 / --port / --host
-//!   -md + --spec-type draft|draft-eagle3 推测解码
+//!   -md + --spec-type draft-simple|draft-eagle3 推测解码
 //!   --temp / --top-k / --top-p / --min-p / --repeat-penalty
 //!   --cache-prompt / --flash-attn
 
@@ -73,7 +73,7 @@ pub fn plan_llama_server(
             args.push("-md".into());
             args.push(draft_path.clone());
             args.push("--spec-type".into());
-            args.push("draft".into());
+            args.push("draft-simple".into());
         }
         SpeculativeMode::Eagle3 { draft_path } => {
             args.push("-md".into());
@@ -82,9 +82,12 @@ pub fn plan_llama_server(
             args.push("draft-eagle3".into());
         }
         SpeculativeMode::Ngram { n } => {
+            // 免草稿模型：选 ngram-simple（docs/engines.md:73 的可复制示例），
+            // 语义是从 prompt 里找 n-gram 猜词；草稿长度必须用 --spec-draft-n-max，
+            // llama.cpp 没有 --draft-n 这个参数。
             args.push("--spec-type".into());
-            args.push("ngram".into());
-            args.push("--draft-n".into());
+            args.push("ngram-simple".into());
+            args.push("--spec-draft-n-max".into());
             args.push(n.to_string());
         }
     }
@@ -195,8 +198,86 @@ mod tests {
             ..Default::default()
         };
         let plan = plan_llama_server("/models/m.gguf", &t, "127.0.0.1", 8080).unwrap();
-        assert!(plan.args.contains(&"ngram".to_string()));
-        assert!(plan.args.contains(&"8".to_string()));
+        assert_eq!(spec_type_value(&plan.args), Some("ngram-simple"));
+        assert_eq!(flag_value(&plan.args, "--spec-draft-n-max"), Some("8"));
+        assert!(!plan.args.iter().any(|a| a == "--draft-n"));
+    }
+
+    // docs/engines.md:58 列出的 --spec-type 合法值，防止回归到 draft/ngram 等非法值。
+    const LEGAL_SPEC_TYPES: &[&str] = &[
+        "none",
+        "draft-simple",
+        "draft-eagle3",
+        "draft-dflash",
+        "draft-dflash2",
+        "draft-dspark",
+        "draft-lilicorr",
+        "draft-mtp",
+        "ngram-cache",
+        "ngram-simple",
+        "ngram-map-k",
+        "ngram-map-k4v",
+        "ngram-mod",
+    ];
+
+    /// 取 `--flag` 后紧跟的参数值。
+    fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        let i = args.iter().position(|a| a == flag)?;
+        args.get(i + 1).map(String::as_str)
+    }
+
+    fn spec_type_value(args: &[String]) -> Option<&str> {
+        flag_value(args, "--spec-type")
+    }
+
+    #[test]
+    fn speculative_flags_match_upstream_llama_cpp() {
+        // 三种模式逐一验证：--spec-type 必须是合法值，草稿长度只走 --spec-draft-n-max。
+        let cases = [
+            (
+                SpeculativeMode::DraftModel {
+                    draft_path: "/models/d.gguf".into(),
+                },
+                "draft-simple",
+            ),
+            (
+                SpeculativeMode::Eagle3 {
+                    draft_path: "/models/e.gguf".into(),
+                },
+                "draft-eagle3",
+            ),
+            (SpeculativeMode::Ngram { n: 8 }, "ngram-simple"),
+        ];
+
+        for (speculative, expected) in cases {
+            let is_ngram = matches!(&speculative, SpeculativeMode::Ngram { .. });
+            let t = InferenceTuning {
+                speculative,
+                ..Default::default()
+            };
+            let plan = plan_llama_server("/models/m.gguf", &t, "127.0.0.1", 8080).unwrap();
+
+            // --spec-type 后必须紧跟合法值（允许逗号组合，逐段校验）。
+            let value = spec_type_value(&plan.args).expect("推测解码必须生成 --spec-type");
+            for part in value.split(',') {
+                assert!(
+                    LEGAL_SPEC_TYPES.contains(&part),
+                    "非法 --spec-type 值: {}（模式期望 {}）",
+                    value,
+                    expected
+                );
+            }
+            assert_eq!(value, expected);
+
+            // 旧参数 --draft-n 必须消失。
+            assert!(
+                !plan.args.iter().any(|a| a == "--draft-n"),
+                "不应生成非法参数 --draft-n"
+            );
+            if is_ngram {
+                assert_eq!(flag_value(&plan.args, "--spec-draft-n-max"), Some("8"));
+            }
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::engine::{EngineDescriptor, TuningCapability};
 pub enum SpeculativeMode {
     /// 关闭。
     Off,
-    /// 独立草稿模型（llama-server `-md` + `--spec-type draft`）。
+    /// 独立草稿模型（llama-server `-md` + `--spec-type draft-simple`）。
     DraftModel { draft_path: String },
     /// EAGLE-3 特征级草稿（读目标模型 hidden states，接受率更高）。
     Eagle3 { draft_path: String },
