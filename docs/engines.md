@@ -111,3 +111,15 @@ llamafile（Mozilla Builders / Mozilla.ai，Apache-2.0）是用户提到的"CPU 
 llamafile 证明了"CPU 跑大模型"在工程上完全可行——关键是量化（Q4_K_M/Q8_0）+ CPU 特性利用 + 单文件分发。
 mox-llm-studio 的差异化在于**多引擎调度 + 推理时特调**（推测解码/自适应采样），
 把 llamafile 的"能跑"推进到"又快又保质、且能在 GPU/NPU 上继续翻几倍"。
+
+## MLC LLM：编译态与运行态分离参考
+
+MLC LLM（mlc-ai，Apache-2.0）源码研究（`python/mlc_llm/cli/`）：
+
+- **子命令体系**：`compile` / `convert_weight` / `gen_config` / `chat` / `serve` / `check_device` / `package`；
+  主入口 `__main__.py` 按子命令**懒加载**对应模块（用到才 import，启动快）。
+  → 对应我们的 `engines` / `tune-list` / `serve` / `run` 子命令设计。
+- **编译态与运行态分离**：权重转换 + 编译（`compile`）产出平台产物，`serve`/`chat` 只加载产物。
+  → 对应我们的"引擎注册表（能力描述）+ 启动计划（运行时）"分层。
+- **设备检查**：`check_device` 子命令显式暴露后端探测。
+  → 与 llamafile 的 CPU 探测同理，启动器应先探测再选后端。
