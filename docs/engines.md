@@ -63,3 +63,27 @@
 | vLLM | 18–20 tok/s | 优秀 | 7.5GB |
 
 （来自公开实测，仅作量级参考；实际随硬件/温度/prompt 长度大幅波动。）
+
+## CLI 设计参考（来自 llama.cpp 源码）
+
+`moxllm` 的命令行设计直接参考 llama.cpp `tools/cli` + `common/arg.cpp` 的成熟做法：
+
+| llama.cpp 机制 | 源码位置 | moxllm 对应实现 |
+| --- | --- | --- |
+| 声明式参数表 `common_arg(name).set_env("LLAMA_ARG_*")` | `common/arg.cpp:1434+` | `src/cli.rs::parse` 的 match 表 + 环境变量默认值 |
+| 环境变量覆盖，命令行优先 | `common/arg.cpp:114` `getenv(env)` | `MOX_LLM_*` 作默认值，argv 覆盖 |
+| 反向布尔变量 `LLAMA_ARG_NO_*` | `common/arg.cpp:107` `string_replace_all` | 预留（当前 CLI 无布尔开关） |
+| 短名/长名双写（`-t`/`--threads`） | `tools/cli/README.md` 参数表 | `-m`/`--model`、`-p`/`--port` 等 |
+| 帮助文本自动从参数表生成 | `llama-gen-docs` | `help_text()` 从同一份注册表拼装 |
+
+### 为什么值得抄这套
+
+1. **声明式 > 命令式**：参数名/默认值/环境变量名集中在一处，不会散落各处导致文档与代码不一致；
+2. **环境变量优先做默认值**：CI / systemd / Docker 里改环境变量就能改配置，不用改命令行；
+3. **零三方依赖**：llama.cpp 自己实现 `common_arg`，我们也零依赖（纯 Rust match），Android/浏览器都能用。
+
+### 引擎类别的 CLI 形态参考
+
+- **llama.cpp**：`llama-cli`（一次性/交互推理）+ `llama-server`（OpenAI 服务），一套参数表两用 → 我们的 `serve` / `run` 沿用；
+- **llamafile**：把引擎 + 模型打成单个可执行文件，自带 HTTP 服务，双击即跑 → 值得做进未来的打包管线；
+- **MLC LLM**：`mlc_llm serve` / `mlc_llm chat`，编译期产物 + 运行时分离 → 对应我们的"编译态模型 + 启动计划"。
