@@ -87,3 +87,27 @@
 - **llama.cpp**：`llama-cli`（一次性/交互推理）+ `llama-server`（OpenAI 服务），一套参数表两用 → 我们的 `serve` / `run` 沿用；
 - **llamafile**：把引擎 + 模型打成单个可执行文件，自带 HTTP 服务，双击即跑 → 值得做进未来的打包管线；
 - **MLC LLM**：`mlc_llm serve` / `mlc_llm chat`，编译期产物 + 运行时分离 → 对应我们的"编译态模型 + 启动计划"。
+
+## llamafile：CPU 单文件推理参考
+
+llamafile（Mozilla Builders / Mozilla.ai，Apache-2.0）是用户提到的"CPU 项目"原型：
+把 **llama.cpp + 模型 + Cosmopolitan Libc** 压成**单个可执行文件**，双击即跑、免安装、跨 OS/CPU 架构。
+
+### 三个值得抄的设计
+
+1. **运行时 CPU 特性探测**（`llamafile/check_cpu.c`）：
+   用 `__attribute__((constructor(101)))` 在 C++ 动态分配内存**之前**检查 SSE3 / SSSE3 / AVX / AVX2；
+   缺特性直接报错退出，并给友好提示："2017 后 AMD / 2013 后 Intel 通常可用"。
+   → 对我们的启示：启动器应先探测 CPU 能力，再决定加载哪个量化档/后端，避免直接崩溃。
+2. **两层 CLI**（`docs/cli_arguments.md`）：
+   wrapper 层（`--server` / `--chat` / `--cli` / `--gpu`）+ 透传层（llama.cpp 原生参数）；
+   帮助按模式分视图（`--help` / `--server --help` / `--chat --help` / `--cli --help`）。
+   → 对应我们的 `serve` / `run` 子命令 + 引擎参数透传。
+3. **模型与引擎同封**：单文件自带模型，彻底消除"环境配置"门槛。
+   → 未来的打包管线可借鉴（对应 moxsh-proot 的资产分发经验）。
+
+### 与本项目目标的关系
+
+llamafile 证明了"CPU 跑大模型"在工程上完全可行——关键是量化（Q4_K_M/Q8_0）+ CPU 特性利用 + 单文件分发。
+mox-llm-studio 的差异化在于**多引擎调度 + 推理时特调**（推测解码/自适应采样），
+把 llamafile 的"能跑"推进到"又快又保质、且能在 GPU/NPU 上继续翻几倍"。
