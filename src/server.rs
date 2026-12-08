@@ -27,6 +27,24 @@ pub struct LaunchPlan {
     pub model_alias: String,
 }
 
+/// `--spec-type` 的合法值（来自 llama.cpp 上游 docs/speculative.md，
+/// 见 docs/engines.md:58）。CLI `plan` 输出与测试共用此清单，防止回归到非法值。
+pub const LEGAL_SPEC_TYPES: &[&str] = &[
+    "none",
+    "draft-simple",
+    "draft-eagle3",
+    "draft-dflash",
+    "draft-dflash2",
+    "draft-dspark",
+    "draft-lilicorr",
+    "draft-mtp",
+    "ngram-cache",
+    "ngram-simple",
+    "ngram-map-k",
+    "ngram-map-k4v",
+    "ngram-mod",
+];
+
 /// 由配置生成 llama-server 的启动计划。
 pub fn plan_llama_server(
     model_path: &str,
@@ -202,23 +220,6 @@ mod tests {
         assert_eq!(flag_value(&plan.args, "--spec-draft-n-max"), Some("8"));
         assert!(!plan.args.iter().any(|a| a == "--draft-n"));
     }
-
-    // docs/engines.md:58 列出的 --spec-type 合法值，防止回归到 draft/ngram 等非法值。
-    const LEGAL_SPEC_TYPES: &[&str] = &[
-        "none",
-        "draft-simple",
-        "draft-eagle3",
-        "draft-dflash",
-        "draft-dflash2",
-        "draft-dspark",
-        "draft-lilicorr",
-        "draft-mtp",
-        "ngram-cache",
-        "ngram-simple",
-        "ngram-map-k",
-        "ngram-map-k4v",
-        "ngram-mod",
-    ];
 
     /// 取 `--flag` 后紧跟的参数值。
     fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {

@@ -6,9 +6,11 @@
 //!  - 解析逻辑纯函数，可单测，main 只做 IO。
 
 use std::collections::HashMap;
+use std::path::Path;
 
+use crate::backend::BackendRegistry;
 use crate::engine;
-use crate::server;
+use crate::server::{self, LEGAL_SPEC_TYPES};
 use crate::tuning::{InferenceTuning, SamplingConfig, SpeculativeMode, TuningError};
 
 /// 解析后的全局参数。
@@ -17,6 +19,10 @@ pub struct CliArgs {
     pub command: Command,
     pub model: Option<String>,
     pub engine: String,
+    /// 选中的推理后端插槽名（MFP inference-backend）。
+    pub backend: String,
+    /// `use <name>` 的目标后端。
+    pub use_target: Option<String>,
     pub host: String,
     pub port: u16,
     pub ctx_size: u32,
@@ -36,8 +42,18 @@ pub enum Command {
     Run,
     /// 列出内置引擎与能力。
     Engines,
+    /// 列出已注册推理后端插槽及能力。
+    Backends,
+    /// 选择默认推理后端（写入配置）。
+    Use,
     /// 列出推理时特调预设。
     TuneList,
+    /// 只打印启动计划，不执行。
+    Plan,
+    /// 用真实极小模型跑一次推理冒烟。
+    Smoke,
+    /// 以 MFP 插件进程模式运行（stdin/stdout NDJSON）。
+    Mfp,
     /// 显示帮助。
     Help,
     /// 显示版本。
@@ -75,7 +91,12 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
         Some("serve") => Command::Serve,
         Some("run") => Command::Run,
         Some("engines") => Command::Engines,
+        Some("backends") => Command::Backends,
+        Some("use") => Command::Use,
         Some("tune-list") => Command::TuneList,
+        Some("plan") => Command::Plan,
+        Some("smoke") => Command::Smoke,
+        Some("mfp") => Command::Mfp,
         Some("help") | Some("-h") | Some("--help") | None => Command::Help,
         Some("--version") | Some("-V") => Command::Version,
         Some(other) => return Err(ParseError::UnknownCommand(other.to_string())),
@@ -87,6 +108,10 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
         command,
         model: env_get("MOX_LLM_MODEL").map(str::to_string),
         engine: env_get("MOX_LLM_ENGINE").unwrap_or("llama-cpp").to_string(),
+        backend: env_get("MOX_LLM_BACKEND")
+            .unwrap_or("llama.cpp")
+            .to_string(),
+        use_target: None,
         host: env_get("MOX_LLM_HOST").unwrap_or("127.0.0.1").to_string(),
         port: parse_u16(env_get("MOX_LLM_PORT").unwrap_or("8080"), "MOX_LLM_PORT")?,
         ctx_size: parse_u32(
@@ -103,8 +128,16 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
         draft: env_get("MOX_LLM_DRAFT").map(str::to_string),
     };
 
-    // 命令行覆盖环境变量。
+    // 命令行覆盖环境变量；`use <name>` 的第一个位置参数是目标后端。
     let mut i = 1usize;
+    if args.command == Command::Use {
+        args.use_target = Some(
+            argv.get(1)
+                .cloned()
+                .ok_or_else(|| ParseError::MissingValue("use <name>".into()))?,
+        );
+        i = 2;
+    }
     while i < argv.len() {
         let key = argv[i].as_str();
         let mut take = |opt: &str| -> Result<String, ParseError> {
@@ -116,6 +149,7 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
         match key {
             "-m" | "--model" => args.model = Some(take(key)?),
             "-e" | "--engine" => args.engine = take(key)?,
+            "--backend" => args.backend = take(key)?,
             "--host" => args.host = take(key)?,
             "-p" | "--port" => args.port = parse_u16(&take(key)?, key)?,
             "-c" | "--ctx-size" => args.ctx_size = parse_u32(&take(key)?, key)?,
@@ -183,12 +217,18 @@ pub fn help_text() -> String {
          用法:\n\
          \x20 moxllm serve   -m <model.gguf> [选项]   启动 OpenAI 兼容服务\n\
          \x20 moxllm run     -m <model.gguf> [选项]   一次性推理（生成启动计划）\n\
+         \x20 moxllm plan    -m <model.gguf> [选项]   只打印启动计划，不执行\n\
+         \x20 moxllm smoke   -m <tiny.gguf> [选项]    真实跑一次极小模型推理冒烟\n\
          \x20 moxllm engines                          列出引擎与能力\n\
+         \x20 moxllm backends                         列出推理后端插槽与能力\n\
+         \x20 moxllm use <name>                       选择默认推理后端（写配置）\n\
          \x20 moxllm tune-list                        列出推理时特调预设\n\
+         \x20 moxllm mfp                              以 MFP 插件进程模式运行（NDJSON）\n\
          \x20 moxllm help / --help                    显示本帮助\n\
          \x20 moxllm --version                        显示版本\n\n\
          选项（均可用 MOX_LLM_* 环境变量作默认值，命令行优先）:\n\
          \x20 -m, --model <路径>       模型文件（GGUF/ONNX/MLC）\n\
+         \x20 --backend <name>         推理后端插槽（默认 llama.cpp）\n\
          \x20 -e, --engine <id>        引擎：llama-cpp / mlc-llm / onnx-genai\n\
          \x20 --host <地址>            监听地址（默认 127.0.0.1）\n\
          \x20 -p, --port <端口>        监听端口（默认 8080）\n\
@@ -238,6 +278,11 @@ pub fn engines_text() -> String {
     s
 }
 
+/// 推理后端插槽列表文本（MFP `inference-backend`）。
+pub fn backends_text(registry: &BackendRegistry) -> String {
+    registry.describe()
+}
+
 /// 特调预设列表文本。
 pub fn tune_list_text() -> String {
     String::from(
@@ -258,25 +303,121 @@ pub fn tune_list_text() -> String {
     )
 }
 
-/// 为 serve/run 生成启动计划（返回人类可读文本）。
-pub fn plan_text(args: &CliArgs) -> Result<String, String> {
+/// 为 serve/run/plan 生成启动计划（返回人类可读文本）。
+/// 后端由注册表按 name 解析，计划由后端自己生成——可替换插槽的核心收口。
+pub fn plan_text(args: &CliArgs, registry: &BackendRegistry) -> Result<String, String> {
     let model = args
         .model
         .as_deref()
+        .filter(|m| !m.is_empty())
         .ok_or_else(|| "缺少 -m/--model 模型路径".to_string())?;
-    let eng = engine::by_id(&args.engine)
+    let backend = registry.get(&args.backend).ok_or_else(|| {
+        format!(
+            "未知推理后端 {}，可用: {}",
+            args.backend,
+            registry.names().join(", ")
+        )
+    })?;
+    let engine = engine::by_id(&args.engine)
         .ok_or_else(|| format!("未知引擎 {}，可用: engines 查看", args.engine))?;
+    let cap = backend.probe();
+    if engine.id != cap.engine.id {
+        return Err(format!(
+            "后端 {} 绑定引擎 {}，与 --engine {} 冲突；请用 --backend 选择匹配后端",
+            backend.name(),
+            cap.engine.id,
+            engine.id
+        ));
+    }
     let tuning = tuning_from(args).map_err(|e| e.to_string())?;
-    let plan = server::plan_for_engine(eng, model, &tuning, &args.host, args.port)
+    let plan = backend
+        .build_launch_plan(model, &tuning, &args.host, args.port)
         .map_err(|e| e.to_string())?;
     Ok(format!(
-        "引擎: {}\n命令: {} {}\n本地端点: {}\n\n{}",
+        "推理后端: {}\n引擎: {}\n命令: {}\n本地端点: {}\n\n{}",
+        backend.name(),
         plan.engine_id,
-        plan.executable,
-        plan.args.join(" "),
+        command_text(&plan.executable, &plan.args),
         plan.endpoint,
         server::terminal_local_hint(&plan)
     ))
+}
+
+/// 把参数拼成可直接复制的 shell 命令（含空格的参数加引号）。
+pub fn command_text(executable: &str, args: &[String]) -> String {
+    let joined = args
+        .iter()
+        .map(|a| {
+            if a.chars().any(char::is_whitespace) {
+                format!("\"{}\"", a)
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{} {}", executable, joined)
+}
+
+/// 一次性推理冒烟用的极小模型下载指引（来自 docs/engines.md §2.5）。
+const SMOKE_DOWNLOAD_HINT: &str = "执行 `llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF` 自动下载 0.8B 极小 GGUF 模型，再把保存路径传给 -m（见 docs/engines.md §2.5）。";
+
+/// 冒烟命令；真正执行在 `bin/moxllm.rs`，核心层不 fork 进程。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmokePlan {
+    pub executable: String,
+    pub args: Vec<String>,
+}
+
+/// 构造冒烟计划：模型必须真实存在，否则明确报错并给下载指引（不假装成功）。
+pub fn smoke_plan(args: &CliArgs, registry: &BackendRegistry) -> Result<SmokePlan, String> {
+    let model = args
+        .model
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "smoke 需要 -m/--model 指向一个真实存在的极小 GGUF 模型；不会凭空成功。\n下载指引：{}",
+                SMOKE_DOWNLOAD_HINT
+            )
+        })?;
+    if !Path::new(model).exists() {
+        return Err(format!(
+            "模型文件不存在：{}\n下载指引：{}",
+            model, SMOKE_DOWNLOAD_HINT
+        ));
+    }
+    let backend = registry.get(&args.backend).ok_or_else(|| {
+        format!(
+            "未知推理后端 {}，可用: {}",
+            args.backend,
+            registry.names().join(", ")
+        )
+    })?;
+    let cap = backend.probe();
+    // 参数名取自 llama.cpp tools/cli/README.md：-m/-p/-n/-st（单轮非交互）。
+    let mut cmd_args = vec![
+        "-m".to_string(),
+        model.to_string(),
+        "-p".to_string(),
+        "Reply with OK".to_string(),
+        "-n".to_string(),
+        "8".to_string(),
+        "-st".to_string(),
+    ];
+    if args.threads > 0 {
+        cmd_args.push("-t".to_string());
+        cmd_args.push(args.threads.to_string());
+    }
+    Ok(SmokePlan {
+        executable: cap.smoke_executable.to_string(),
+        args: cmd_args,
+    })
+}
+
+/// 供测试核对的 `--spec-type` 合法值清单。
+pub fn legal_spec_types() -> &'static [&'static str] {
+    LEGAL_SPEC_TYPES
 }
 
 // ---- 纯解析辅助（可单测） ----
@@ -405,15 +546,136 @@ mod tests {
     #[test]
     fn plan_text_matches_terminal() {
         let a = parse(&argv(&["serve", "-m", "qwen.gguf"]), &HashMap::new()).unwrap();
-        let txt = plan_text(&a).unwrap();
+        let txt = plan_text(&a, &BackendRegistry::with_builtins()).unwrap();
         assert!(txt.contains("http://127.0.0.1:8080/v1"));
         assert!(txt.contains("llama-server"));
+        assert!(txt.contains("推理后端: llama.cpp"));
     }
 
     #[test]
     fn text_outputs_nonempty() {
         assert!(help_text().contains("moxllm"));
+        assert!(help_text().contains("moxllm backends"));
+        assert!(help_text().contains("--backend"));
         assert!(engines_text().contains("llama.cpp"));
         assert!(tune_list_text().contains("推测解码"));
+        assert!(backends_text(&BackendRegistry::with_builtins()).contains("[llama.cpp]"));
+        assert_eq!(
+            command_text("llama-cli", &["-p".into(), "Reply with OK".into()]),
+            "llama-cli -p \"Reply with OK\""
+        );
+    }
+
+    #[test]
+    fn new_subcommands_parse() {
+        for (input, expected) in [
+            ("backends", Command::Backends),
+            ("plan", Command::Plan),
+            ("smoke", Command::Smoke),
+            ("mfp", Command::Mfp),
+        ] {
+            assert_eq!(
+                parse(&argv(&[input]), &HashMap::new()).unwrap().command,
+                expected
+            );
+        }
+        let a = parse(&argv(&["use", "llama.cpp"]), &HashMap::new()).unwrap();
+        assert_eq!(a.command, Command::Use);
+        assert_eq!(a.use_target.as_deref(), Some("llama.cpp"));
+        assert!(parse(&argv(&["use"]), &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn backend_selection_default_and_override() {
+        let default = parse(&argv(&["plan", "-m", "m.gguf"]), &HashMap::new()).unwrap();
+        assert_eq!(default.backend, "llama.cpp");
+        let mut env = HashMap::new();
+        env.insert("MOX_LLM_BACKEND".into(), "llama.cpp".into());
+        let from_env = parse(&argv(&["plan", "-m", "m.gguf"]), &env).unwrap();
+        assert_eq!(from_env.backend, "llama.cpp");
+        let overridden = parse(
+            &argv(&["plan", "-m", "m.gguf", "--backend", "llama.cpp"]),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(overridden.backend, "llama.cpp");
+        let unknown = parse(
+            &argv(&["plan", "-m", "m.gguf", "--backend", "missing"]),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(plan_text(&unknown, &BackendRegistry::with_builtins())
+            .unwrap_err()
+            .contains("未知推理后端"));
+    }
+
+    #[test]
+    fn plan_output_uses_only_legal_spec_types() {
+        let cases = [
+            (
+                vec!["--speculative", "draft", "-md", "d.gguf"],
+                "draft-simple",
+            ),
+            (
+                vec!["--speculative", "eagle3", "-md", "e.gguf"],
+                "draft-eagle3",
+            ),
+            (vec!["--speculative", "ngram"], "ngram-simple"),
+        ];
+        for (extra, expected) in cases {
+            let mut cmd = vec!["plan", "-m", "m.gguf"];
+            cmd.extend(extra);
+            let args = parse(&argv(&cmd), &HashMap::new()).unwrap();
+            let text = plan_text(&args, &BackendRegistry::with_builtins()).unwrap();
+            let value = text
+                .split_whitespace()
+                .skip_while(|w| *w != "--spec-type")
+                .nth(1)
+                .expect("计划必须含 --spec-type");
+            assert_eq!(value, expected);
+            assert!(legal_spec_types().contains(&value), "{}", value);
+            assert!(!text.contains("--draft-n"), "不允许生成非法参数 --draft-n");
+        }
+    }
+
+    #[test]
+    fn smoke_without_model_reports_download_guidance() {
+        let registry = BackendRegistry::with_builtins();
+        let missing = parse(&argv(&["smoke"]), &HashMap::new()).unwrap();
+        let err = smoke_plan(&missing, &registry).unwrap_err();
+        assert!(err.contains("需要 -m/--model"), "{}", err);
+        assert!(err.contains("下载指引"), "{}", err);
+        assert!(err.contains("ggml-org/Qwen3.5-0.8B-GGUF"), "{}", err);
+
+        let nonexistent = parse(
+            &argv(&[
+                "smoke",
+                "-m",
+                "/nonexistent/moxllm-smoke-no-such-model.gguf",
+            ]),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let err = smoke_plan(&nonexistent, &registry).unwrap_err();
+        assert!(err.contains("模型文件不存在"), "{}", err);
+        assert!(err.contains("下载指引"), "{}", err);
+    }
+
+    #[test]
+    fn smoke_with_existing_model_builds_real_command() {
+        let path = std::env::temp_dir().join(format!("moxllm-smoke-{}.gguf", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let args = parse(
+            &argv(&["smoke", "-m", path.to_str().unwrap(), "-t", "2"]),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let plan = smoke_plan(&args, &BackendRegistry::with_builtins()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(plan.executable, "llama-cli");
+        assert!(plan.args.contains(&"-st".to_string()));
+        assert!(plan.args.contains(&"8".to_string()));
+        assert!(plan.args.contains(&"2".to_string()));
+        assert!(plan.args.contains(&path.to_string_lossy().to_string()));
     }
 }

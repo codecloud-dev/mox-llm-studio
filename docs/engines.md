@@ -179,3 +179,41 @@ mlc_llm serve Llama-2-7b-chat-hf-q4f16_1-MLC --model-lib <path> --host 127.0.0.1
 | 免安装单文件分发 | llamafile 打包 | APE + mmap，双击即跑 |
 
 > 早期笔记里有一张「Ollama / llama.cpp / vLLM 速度量级」表，因缺少可追溯的一手来源已移除。性能数据受硬件、温度、prompt 长度影响极大，需要在目标机器上实测后再写具体数字。
+
+## 7. moxllm CLI 特调速查（可复制命令）
+
+> 每条命令都能先加/改成 `moxllm plan` 核对：只打印启动计划、不执行。
+> 本节只写运行期可复制的 moxllm 命令；编译期/转换期准备项单独标注，`moxllm` 不会替你编译模型或二进制。
+> 后端按 MFP `inference-backend` 插槽解析（见 moxsh-terminal/docs/plugin-fabric-protocol.md §3），可由插件按同名替换；`market.*`/`kernel.*` 保留名拒绝注册。
+
+```bash
+moxllm backends                          # 列出已注册推理后端及能力（含编译期/运行期分界）
+moxllm use llama.cpp                     # 选默认后端，写入 ~/.config/moxllm/backend
+moxllm plan -m qwen3-4b.gguf             # 只打印计划，核对 --spec-type 等参数
+moxllm mfp                               # 以 MFP 插件进程运行（stdin/stdout NDJSON）
+```
+
+`use` 的配置目录可用 `MOX_LLM_CONFIG_DIR` 覆盖；任何命令都能用 `--backend <name>` 临时覆盖默认选择。
+
+| 场景 | 可复制命令 | 生成的关键上游参数 | 时机 |
+| --- | --- | --- | --- |
+| CPU 多线程 | `moxllm plan -m qwen3-4b.gguf -t 8 -c 8192 --temp 0.7 --top-p 0.95` | `-t 8 -c 8192 --temp 0.7 --top-p 0.95` | 运行期（§2.1/§2.2） |
+| 独立草稿模型 | `moxllm plan -m qwen3-4b.gguf --speculative draft -md qwen3-0.6b-draft.gguf` | `-md … --spec-type draft-simple` | 运行期（§2.3） |
+| EAGLE-3 | `moxllm plan -m qwen3-4b.gguf --speculative eagle3 -md qwen3-4b-eagle3.gguf` | `-md … --spec-type draft-eagle3` | 开关运行期；草稿模型需转换期准备（§2.3） |
+| n-gram 免草稿 | `moxllm plan -m qwen3-4b.gguf --speculative ngram` | `--spec-type ngram-simple --spec-draft-n-max 8` | 运行期；没有 `--draft-n`（§2.3） |
+| 量化模型 | `moxllm plan -m qwen3-4b-q4_k_m.gguf -c 8192` | `-m …q4_k_m.gguf -c 8192` | 权重格式 Q4_K_M 是转换期决定；`-c` 运行期（§5） |
+
+- `--spec-type` 只接受 §2.3 列出的合法值；上表三种推测模式分别产出 `draft-simple` / `draft-eagle3` / `ngram-simple`，测试逐项核对且禁止生成 `--draft-n`。
+- `moxllm` 目前暴露的运行期开关是 `-m/--model`、`--backend`、`-e/--engine`、`--host`、`-p/--port`、`-c/--ctx-size`、`-t/--threads`、`--temp`、`--top-p`、`--speculative`、`-md/--draft`；`--flash-attn`、`-ngl`、`--device` 等上游参数请用 `llama-server` 直接调用（见 §2.4），本 CLI 不假装支持。
+- 一份配置默认生成 `--cache-prompt`（运行期 prompt 缓存）；`--flash-attn` 与 GPU 后端/量化格式需编译期或转换期准备（§2.4/§5）。
+
+**极小模型冒烟（真实执行，失败不伪装成功）**：
+
+```bash
+llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF          # 下载 0.8B 极小 GGUF（§2.5）
+moxllm smoke -m <上一步保存的.gguf路径> -t 4      # 调用 llama-cli -m … -p "Reply with OK" -n 8 -st
+```
+
+无 `-m` 或模型文件不存在时 `smoke` 明确报错并给上述下载指引，退出码 1；缺少 `llama-cli` 执行器同样报错，不会打印假的“成功”。一次性生成的 `-m/-p/-n/-st` 来自 [llama.cpp tools/cli/README.md](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/cli/README.md)；若只构建了新版 `llama` 入口，需先提供 `llama-cli` 可执行文件，或用 `plan` 核对命令后手动执行。
+
+**事实来源**（与本文前面各节一致）：[参数表 common/arg.cpp](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/common/arg.cpp)、[推测解码 docs/speculative.md](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/docs/speculative.md)、[编译期后端 docs/build.md](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/docs/build.md)、[server README](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md)。性能数字需目标机实测，此处不给出。

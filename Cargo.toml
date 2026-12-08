@@ -1,6 +1,6 @@
 [package]
 name = "mox-llm-studio"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "MoX 本地大模型工作台：多引擎推理 + 推理时特调（不改权重）+ GUI，通用服务。"
 license = "MIT"
