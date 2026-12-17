@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/codecloud-dev/mox-llm-studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/codecloud-dev/mox-llm-studio/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://github.com/codecloud-dev/mox-llm-studio/blob/main/LICENSE"><img src="https://img.shields.io/github/license/codecloud-dev/mox-llm-studio?style=flat-square&color=37d5d3" alt="License"></a>
-  <a href="https://github.com/codecloud-dev/mox-llm-studio"><img src="https://img.shields.io/badge/tests-28_unit-3DDC84?style=flat-square" alt="tests"></a>
+  <a href="https://github.com/codecloud-dev/mox-llm-studio"><img src="https://img.shields.io/badge/tests-51_unit-3DDC84?style=flat-square" alt="tests"></a>
 </p>
 
 <p align="center">
@@ -51,13 +51,14 @@ It is not limited to moxsh — it is a **general-purpose local inference workben
 
 ### 3. Zero-dependency core, multi-platform
 
-Engine abstraction, tuning config, launch planning, and CLI parsing are pure Rust logic — `cargo test` needs no network, 28 unit tests pass. Desktop (Tauri), Android, and WebAssembly can share the same core.
+Engine abstraction, tuning config, launch planning, process runtime, and CLI parsing are pure Rust standard-library logic — `cargo test` needs no network, 51 unit tests pass. Desktop (Tauri), Android, and WebAssembly can share the same core.
 
 ## Quick start (CLI)
 
 ```bash
 moxllm engines
 moxllm tune-list
+# actually spawns and supervises the engine process
 moxllm serve -m qwen3-4b.gguf --speculative eagle3 -md qwen3-eagle3.gguf -p 8080
 MOX_LLM_PORT=9090 MOX_LLM_THREADS=8 moxllm serve -m qwen3-4b.gguf
 ```

@@ -6,10 +6,12 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, ExitCode};
+use std::time::Duration;
 
 use mox_llm_studio::backend::BackendRegistry;
 use mox_llm_studio::cli::{self, Command};
 use mox_llm_studio::mfp;
+use mox_llm_studio::runtime::EngineProcess;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -117,11 +119,63 @@ fn main() -> ExitCode {
         Command::Serve | Command::Run => match cli::plan_text(&args, &registry) {
             Ok(txt) => {
                 println!("{}", txt);
-                if args.command == Command::Serve {
-                    println!("\n提示：以上为启动计划。真正拉起进程由 GUI/服务管理器执行；");
-                    println!("      把本地端点填进 moxsh-terminal 的 AiProvider.Local 即可用。");
+                if args.command == Command::Run {
+                    // run 保留“只给计划”的语义，真正的一次性生成仍交给 Smoke/引擎 CLI。
+                    return ExitCode::SUCCESS;
                 }
-                ExitCode::SUCCESS
+
+                let model = args.model.as_deref().unwrap_or_default();
+                let tuning = match cli::tuning_from(&args) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("配置错误：{}", e);
+                        return ExitCode::from(1);
+                    }
+                };
+                let backend = match registry.get(&args.backend) {
+                    Some(b) => b,
+                    None => {
+                        eprintln!("未知推理后端 {}", args.backend);
+                        return ExitCode::from(1);
+                    }
+                };
+                let plan = match backend.build_launch_plan(model, &tuning, &args.host, args.port) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("无法生成启动计划：{}", e);
+                        return ExitCode::from(1);
+                    }
+                };
+                let mut process = match EngineProcess::start(plan) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        return ExitCode::from(1);
+                    }
+                };
+                println!(
+                    "\n推理服务进程已启动：pid={} 端点={}",
+                    process.pid(),
+                    process.endpoint()
+                );
+                if let Err(e) = process.wait_ready(Duration::from_secs(30)) {
+                    eprintln!("{}", e);
+                    let _ = process.stop();
+                    return ExitCode::from(1);
+                }
+                println!("本地端点已就绪，可在 moxsh-terminal → AI 设置 → 本地模型 中使用。");
+                println!("Ctrl+C 会同时结束该进程组；也可从 GUI 服务管理器优雅停止。");
+                match process.wait() {
+                    Ok(status) if status.success() => ExitCode::SUCCESS,
+                    Ok(status) => {
+                        eprintln!("推理服务退出码 {}", status);
+                        ExitCode::from(1)
+                    }
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        ExitCode::from(1)
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("配置错误：{}", e);

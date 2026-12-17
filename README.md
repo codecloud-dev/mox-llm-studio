@@ -18,7 +18,7 @@
   <a href="https://github.com/codecloud-dev/mox-llm-studio/blob/main/LICENSE"><img src="https://img.shields.io/github/license/codecloud-dev/mox-llm-studio?style=flat-square&color=37d5d3" alt="License"></a>
   <a href="https://github.com/codecloud-dev/mox-llm-studio/stargazers"><img src="https://img.shields.io/github/stars/codecloud-dev/mox-llm-studio?style=flat-square&color=ff7ac3" alt="Stars"></a>
   <a href="https://github.com/codecloud-dev/mox-llm-studio/commits/main"><img src="https://img.shields.io/github/last-commit/codecloud-dev/mox-llm-studio?style=flat-square&color=8a7bff" alt="Last commit"></a>
-  <a href="https://github.com/codecloud-dev/mox-llm-studio"><img src="https://img.shields.io/badge/tests-28_unit-3DDC84?style=flat-square" alt="tests: 28 unit"></a>
+  <a href="https://github.com/codecloud-dev/mox-llm-studio"><img src="https://img.shields.io/badge/tests-51_unit-3DDC84?style=flat-square" alt="tests: 28 unit"></a>
   <a href="https://github.com/codecloud-dev/mox-llm-studio/pulls"><img src="https://img.shields.io/badge/PRs-welcome-8a7bff?style=flat-square&logo=github&logoColor=white" alt="PRs welcome"></a>
 </p>
 
@@ -68,7 +68,7 @@ moxsh-terminal 的 AI 插件已经接通 5 家云端服务商（DeepSeek / 智�
 
 ### 3. 核心零依赖、多端复用
 
-引擎抽象 / 特调配置 / 启动计划生成 / CLI 解析都是纯 Rust 逻辑，`cargo test` 零网络、28 个单测全绿。桌面（Tauri）、Android、WebAssembly 可共用同一份核心。
+引擎抽象 / 特调配置 / 启动计划生成 / 进程运行时 / CLI 解析都是 Rust 标准库实现，零三方依赖，`cargo test` 零网络、51 个单测全绿。桌面（Tauri）、Android、WebAssembly 可共用同一份核心。
 
 ## 快速开始（CLI）
 
@@ -79,14 +79,14 @@ moxllm engines
 # 列出推理时特调预设
 moxllm tune-list
 
-# 生成启动计划（EAGLE-3 特调，不改权重）
+# 拉起并托管本地推理服务（EAGLE-3 特调，不改权重）
 moxllm serve -m qwen3-4b.gguf --speculative eagle3 -md qwen3-eagle3.gguf -p 8080
 
 # 环境变量可作默认值（命令行优先，参考 llama.cpp）
 MOX_LLM_PORT=9090 MOX_LLM_THREADS=8 moxllm serve -m qwen3-4b.gguf
 ```
 
-`serve` 输出启动命令 + 本地端点；真正拉起进程由 GUI / 服务管理器执行（接入中）。
+`serve` 现在会真正拉起引擎进程、等待本地端点就绪，并在退出时回收子进程；启动时打印计划与 pid，再打印可直接填进终端的端点。启动失败、端口未就绪、引擎异常退出都会明确报错，不会伪装成成功。
 
 ## 与 moxsh-terminal 对接
 
@@ -108,8 +108,9 @@ src/
   engine.rs     # 引擎能力注册表（llama.cpp / MLC / ONNX）
   tuning.rs     # 推理时特调配置 + 校验 + 自适应档位
   server.rs     # 启动计划生成（引擎 CLI 参数 + 本地端点）
+  runtime.rs    # 受管进程运行时（拉起 / 就绪探测 / 停止回收）
   cli.rs        # CLI 参数解析（声明式 + 环境变量覆盖）
-  bin/moxllm.rs # CLI 入口（只做 IO）
+  bin/moxllm.rs # CLI 入口（只做 IO 与进程托管接线）
 docs/
   engines.md    # 各引擎实测参数与选型（基于 llama.cpp 源码研究）
 ```
@@ -121,9 +122,10 @@ docs/
 | 引擎能力抽象 + 注册表 | ✅ |
 | 推理时特调配置 + 校验 | ✅ |
 | llama-server 启动计划生成，端点对齐终端 Local | ✅ |
+| 受管进程运行时（启动 / 就绪 / 停止回收） | ✅ |
 | 通用 CLI（`moxllm`，参考 llama.cpp 参数体系） | ✅ |
 | Gitee 单向镜像 + 自动同步 | ✅ |
-| 28 个单测全绿、clippy 零警告 | ✅ |
+| 51 个单测全绿、clippy 零警告 | ✅ |
 | GUI（Tauri 桌面） | 🚧 设计中 |
 | MLC LLM / ONNX GenAI 启动器接入 | 🚧 配置层就绪，启动器待接 |
 | 真机实测（Windows/Linux 桌面 + 终端联动） | 🚧 待做 |

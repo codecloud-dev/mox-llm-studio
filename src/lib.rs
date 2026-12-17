@@ -14,8 +14,9 @@ pub mod backend;
 pub mod cli;
 pub mod engine;
 pub mod mfp;
+pub mod runtime;
 pub mod server;
 pub mod tuning;
 
 /// 核心库版本（与 Cargo.toml 对齐，GUI 关于页展示）。
-pub const VERSION: &str = "0.1.1";
+pub const VERSION: &str = "0.2.0";

@@ -215,7 +215,7 @@ pub fn help_text() -> String {
     let mut s = String::from(
         "moxllm — MoX 本地大模型工作台 CLI\n\n\
          用法:\n\
-         \x20 moxllm serve   -m <model.gguf> [选项]   启动 OpenAI 兼容服务\n\
+         \x20 moxllm serve   -m <model.gguf> [选项]   拉起并托管 OpenAI 兼容服务进程\n\
          \x20 moxllm run     -m <model.gguf> [选项]   一次性推理（生成启动计划）\n\
          \x20 moxllm plan    -m <model.gguf> [选项]   只打印启动计划，不执行\n\
          \x20 moxllm smoke   -m <tiny.gguf> [选项]    真实跑一次极小模型推理冒烟\n\
