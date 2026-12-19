@@ -31,6 +31,14 @@ pub struct CliArgs {
     pub top_p: f32,
     pub speculative: Option<String>,
     pub draft: Option<String>,
+    /// `run` 的提示词（第一个位置参数）。
+    pub prompt: Option<String>,
+    /// 采样随机种子（0 = 引擎默认）。
+    pub seed: u64,
+    /// 自研引擎加载词表路径。
+    pub vocab: Option<String>,
+    /// 自研引擎加载 BPE 合并规则路径。
+    pub merges: Option<String>,
 }
 
 /// 子命令。
@@ -126,6 +134,10 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
         top_p: parse_f32(env_get("MOX_LLM_TOP_P").unwrap_or("0.95"), "MOX_LLM_TOP_P")?,
         speculative: env_get("MOX_LLM_SPECULATIVE").map(str::to_string),
         draft: env_get("MOX_LLM_DRAFT").map(str::to_string),
+        prompt: None,
+        seed: parse_u64(env_get("MOX_LLM_SEED").unwrap_or("0"), "MOX_LLM_SEED")?,
+        vocab: env_get("MOX_LLM_VOCAB").map(str::to_string),
+        merges: env_get("MOX_LLM_MERGES").map(str::to_string),
     };
 
     // 命令行覆盖环境变量；`use <name>` 的第一个位置参数是目标后端。
@@ -158,6 +170,19 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
             "--top-p" => args.top_p = parse_f32(&take(key)?, key)?,
             "--speculative" => args.speculative = Some(take(key)?),
             "-md" | "--draft" => args.draft = Some(take(key)?),
+            "--seed" => args.seed = parse_u64(&take(key)?, key)?,
+            "--vocab" => args.vocab = Some(take(key)?),
+            "--merges" => args.merges = Some(take(key)?),
+            // 位置参数：run 的提示词（收集空格分隔的剩余 token）。
+            other if !other.starts_with('-') && args.command == Command::Run => {
+                let mut text = other.to_string();
+                while i + 1 < argv.len() && !argv[i + 1].starts_with('-') {
+                    i += 1;
+                    text.push(' ');
+                    text.push_str(&argv[i]);
+                }
+                args.prompt = Some(text);
+            }
             other => return Err(ParseError::UnknownOption(other.to_string())),
         }
         i += 1;
@@ -213,56 +238,53 @@ pub fn tuning_from(args: &CliArgs) -> Result<InferenceTuning, TuningError> {
 /// 生成帮助文本（供 main 打印）。
 pub fn help_text() -> String {
     let mut s = String::from(
-        "moxllm — MoX 本地大模型工作台 CLI\n\n\
-         用法:\n\
-         \x20 moxllm serve   -m <model.gguf> [选项]   拉起并托管 OpenAI 兼容服务进程\n\
-         \x20 moxllm run     -m <model.gguf> [选项]   一次性推理（生成启动计划）\n\
-         \x20 moxllm plan    -m <model.gguf> [选项]   只打印启动计划，不执行\n\
-         \x20 moxllm smoke   -m <tiny.gguf> [选项]    真实跑一次极小模型推理冒烟\n\
-         \x20 moxllm engines                          列出引擎与能力\n\
-         \x20 moxllm backends                         列出推理后端插槽与能力\n\
-         \x20 moxllm use <name>                       选择默认推理后端（写配置）\n\
-         \x20 moxllm tune-list                        列出推理时特调预设\n\
-         \x20 moxllm mfp                              以 MFP 插件进程模式运行（NDJSON）\n\
-         \x20 moxllm help / --help                    显示本帮助\n\
-         \x20 moxllm --version                        显示版本\n\n\
-         选项（均可用 MOX_LLM_* 环境变量作默认值，命令行优先）:\n\
-         \x20 -m, --model <路径>       模型文件（GGUF/ONNX/MLC）\n\
-         \x20 --backend <name>         推理后端插槽（默认 llama.cpp）\n\
-         \x20 -e, --engine <id>        引擎：llama-cpp / mlc-llm / onnx-genai\n\
+        "moxllm — MoX 自研内置推理引擎 CLI（零三方依赖，进程内推理）\n\n\
+         用法（自研内核，进程内真实推理）:\n\
+         \x20 moxllm smoke                        自研引擎冒烟：内置微模型真实前向（非 mock）\n\
+         \x20 moxllm run [--prompt <文本>]         进程内一次性生成（--seed 可复现）\n\
+         \x20 moxllm serve [-p <端口>]             启动 OpenAI 兼容服务（进程内引擎 + 纯 std HTTP）\n\
+         \x20 moxllm help / --help                显示本帮助\n\
+         \x20 moxllm --version                    显示版本\n\n\
+         兼容层命令（0.1–0.2 多引擎描述/配置，保留供 MFP 协议兼容，不参与真实推理）:\n\
+         \x20 moxllm plan    -m <model> [选项]     只打印启动计划，不执行\n\
+         \x20 moxllm engines                      列出历史引擎描述（调研参考）\n\
+         \x20 moxllm backends                     列出推理后端插槽（MFP 兼容）\n\
+         \x20 moxllm use <name>                   选择默认推理后端（写配置，兼容层）\n\
+         \x20 moxllm tune-list                    列出推理时特调预设\n\
+         \x20 moxllm mfp                          以 MFP 插件进程模式运行（NDJSON）\n\n\
+         自研引擎选项（serve/run 真正生效）:\n\
+         \x20 -m, --model <路径>       .mox 权重文件（不给则用内置微模型）\n\
+         \x20 --vocab <路径>           .mox 词表（加载自定义模型时必需）\n\
+         \x20 --merges <路径>          .mox BPE 合并规则（加载自定义模型时必需）\n\
+         \x20 --seed <N>               采样种子（确定性复现）\n\
          \x20 --host <地址>            监听地址（默认 127.0.0.1）\n\
-         \x20 -p, --port <端口>        监听端口（默认 8080）\n\
+         \x20 -p, --port <端口>        监听端口（默认 8080）\n\n\
+         兼容层选项（仅影响 plan/engines/backends，不参与自研推理）:\n\
+         \x20 --backend <name>         后端插槽（默认 llama.cpp，兼容层）\n\
+         \x20 -e, --engine <id>        引擎：llama-cpp / mlc-llm / onnx-genai（兼容层）\n\
          \x20 -c, --ctx-size <N>       上下文长度（默认 4096）\n\
          \x20 -t, --threads <N>        CPU 线程数（0=自动）\n\
          \x20 --temp <N>              采样温度 0-2（默认 0.7）\n\
          \x20 --top-p <N>             核采样 0-1（默认 0.95）\n\
-         \x20 --speculative <模式>    off/draft/eagle3/ngram（推理时特调，不改权重）\n\
-         \x20 -md, --draft <路径>     草稿模型路径（draft/eagle3 用）\n\n",
+         \x20 --speculative <模式>    off/draft/eagle3/ngram（兼容层）\n\
+         \x20 -md, --draft <路径>     草稿模型路径（兼容层）\n\n",
     );
-    s.push_str("内置引擎:\n");
-    for e in engine::ALL_ENGINES {
-        s.push_str(&format!(
-            "  - {} ({})  格式: {}  后端: {}\n",
-            e.id,
-            e.display_name,
-            e.formats
-                .iter()
-                .map(|f| f.to_string())
-                .collect::<Vec<_>>()
-                .join("/"),
-            e.backends
-                .iter()
-                .map(|b| b.to_string())
-                .collect::<Vec<_>>()
-                .join("/")
-        ));
-    }
+    s.push_str("自研内核组件（真实推理路径）:\n\
+                \x20 tensor  — 手写 matmul/matvec/softmax/RMSNorm/SiLU/RoPE\n\
+                \x20 tokenizer — byte-level BPE（内置词表 + 自定义加载）\n\
+                \x20 weights  — 自有 .mox 格式 + 内置微模型\n\
+                \x20 model    — decoder-only Transformer + KV cache\n\
+                \x20 sampler  — greedy/temp/top-k/top-p/min-p/repeat penalty\n\
+                \x20 http     — 纯 std OpenAI 兼容端点 + SSE\n");
     s
 }
 
-/// 引擎列表文本。
+/// 引擎列表文本（历史调研底稿，0.3.0 起不参与真实推理）。
 pub fn engines_text() -> String {
-    let mut s = String::from("内置引擎（各用其长，可按需选择）:\n");
+    let mut s = String::from(
+        "历史引擎描述（0.3.0 调研底稿，仅供参数命名参考，不参与真实推理）:\n\
+         真实推理统一走自研内核 nn/* + engine_core.rs，详见 README。\n",
+    );
     for e in engine::ALL_ENGINES {
         s.push_str(&format!(
             "\n[{}] {}\n  格式: {}\n  后端: {}\n  OpenAI 服务: {}\n  默认端口: {}\n  推理时特调: {}\n",
@@ -435,6 +457,12 @@ fn parse_u32(v: &str, opt: &str) -> Result<u32, ParseError> {
 }
 fn parse_f32(v: &str, opt: &str) -> Result<f32, ParseError> {
     v.parse::<f32>().map_err(|_| ParseError::InvalidValue {
+        option: opt.into(),
+        value: v.into(),
+    })
+}
+fn parse_u64(v: &str, opt: &str) -> Result<u64, ParseError> {
+    v.parse::<u64>().map_err(|_| ParseError::InvalidValue {
         option: opt.into(),
         value: v.into(),
     })

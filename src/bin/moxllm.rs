@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command as ProcessCommand, ExitCode};
-use std::time::Duration;
+use std::process::ExitCode;
+use std::sync::Arc;
 
 use mox_llm_studio::backend::BackendRegistry;
 use mox_llm_studio::cli::{self, Command};
+use mox_llm_studio::engine_core::NativeEngine;
+use mox_llm_studio::http_server::{self, ServerOptions};
 use mox_llm_studio::mfp;
-use mox_llm_studio::runtime::EngineProcess;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -82,106 +83,102 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Command::Smoke => match cli::smoke_plan(&args, &registry) {
-            Ok(plan) => {
-                println!(
-                    "冒烟推理（真实执行）: {}",
-                    cli::command_text(&plan.executable, &plan.args)
-                );
-                match ProcessCommand::new(&plan.executable)
-                    .args(&plan.args)
-                    .output()
-                {
-                    Ok(output) if output.status.success() => {
-                        print!("{}", String::from_utf8_lossy(&output.stdout));
-                        println!("\n冒烟通过：模型已加载并完成一次生成。");
-                        ExitCode::SUCCESS
-                    }
-                    Ok(output) => {
-                        eprintln!("冒烟失败：{} 退出码 {}", plan.executable, output.status);
-                        eprint!("{}", String::from_utf8_lossy(&output.stderr));
-                        ExitCode::from(1)
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "无法执行 {}：{}。请先安装/构建 llama.cpp（见 docs/engines.md §2.5）；冒烟不会伪装成功。",
-                            plan.executable, e
-                        );
-                        ExitCode::from(1)
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("无法冒烟：{}", e);
-                ExitCode::from(1)
-            }
-        },
-        Command::Serve | Command::Run => match cli::plan_text(&args, &registry) {
-            Ok(txt) => {
-                println!("{}", txt);
-                if args.command == Command::Run {
-                    // run 保留“只给计划”的语义，真正的一次性生成仍交给 Smoke/引擎 CLI。
-                    return ExitCode::SUCCESS;
-                }
-
-                let model = args.model.as_deref().unwrap_or_default();
-                let tuning = match cli::tuning_from(&args) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        eprintln!("配置错误：{}", e);
-                        return ExitCode::from(1);
-                    }
-                };
-                let backend = match registry.get(&args.backend) {
-                    Some(b) => b,
-                    None => {
-                        eprintln!("未知推理后端 {}", args.backend);
-                        return ExitCode::from(1);
-                    }
-                };
-                let plan = match backend.build_launch_plan(model, &tuning, &args.host, args.port) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("无法生成启动计划：{}", e);
-                        return ExitCode::from(1);
-                    }
-                };
-                let mut process = match EngineProcess::start(plan) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("{}", e);
-                        return ExitCode::from(1);
-                    }
-                };
-                println!(
-                    "\n推理服务进程已启动：pid={} 端点={}",
-                    process.pid(),
-                    process.endpoint()
-                );
-                if let Err(e) = process.wait_ready(Duration::from_secs(30)) {
+        Command::Smoke => {
+            // 自研引擎进程内真实推理：加载内置微模型 → 前向 → 采样 → 输出 token。
+            println!("自研引擎冒烟：加载内置微模型，真实前向推理（非 mock）…");
+            let engine = match build_engine(&args) {
+                Ok(e) => e,
+                Err(e) => {
                     eprintln!("{}", e);
-                    let _ = process.stop();
                     return ExitCode::from(1);
                 }
-                println!("本地端点已就绪，可在 moxsh-terminal → AI 设置 → 本地模型 中使用。");
-                println!("Ctrl+C 会同时结束该进程组；也可从 GUI 服务管理器优雅停止。");
-                match process.wait() {
-                    Ok(status) if status.success() => ExitCode::SUCCESS,
-                    Ok(status) => {
-                        eprintln!("推理服务退出码 {}", status);
-                        ExitCode::from(1)
-                    }
-                    Err(e) => {
-                        eprintln!("{}", e);
-                        ExitCode::from(1)
-                    }
+            };
+            println!("引擎：{} {}（模型 {}）", engine.info().name, engine.info().version, engine.info().model_name);
+            match engine.generate("hello", 8, args.seed) {
+                Ok(gen) => {
+                    println!("生成 token：{:?}", gen.token_ids);
+                    println!("输出文本：{}", gen.text);
+                    println!("冒烟通过：自研引擎完成一次真实生成（处理 {} token）。", gen.tokens_processed);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("冒烟失败：{}", e);
+                    ExitCode::from(1)
                 }
             }
-            Err(e) => {
-                eprintln!("配置错误：{}", e);
-                ExitCode::from(1)
+        }
+        Command::Run => {
+            // 进程内一次性生成：不再 fork 任何第三方引擎。
+            let mut engine = match build_engine(&args) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            if let Ok(tuning) = cli::tuning_from(&args) {
+                engine.set_tuning(tuning);
+            }
+            let prompt = args.prompt.as_deref().unwrap_or("hello");
+            match engine.generate(prompt, 64, args.seed) {
+                Ok(gen) => {
+                    println!("{}", gen.text);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("生成失败：{}", e);
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Command::Serve => {
+            // 进程内自研引擎 + 纯 std HTTP 服务，零外部进程、零第三方框架。
+            let mut engine = match build_engine(&args) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            if let Ok(tuning) = cli::tuning_from(&args) {
+                engine.set_tuning(tuning);
+            }
+            println!(
+                "MoX 自研推理引擎：{} {}（模型 {}）",
+                engine.info().name, engine.info().version, engine.info().model_name
+            );
+            println!(
+                "moxsh-terminal → AI 设置 → 本地模型：Base URL http://{}:{}/v1，无需 Key。",
+                args.host, args.port
+            );
+            let opts = ServerOptions {
+                host: args.host.clone(),
+                port: args.port,
+            };
+            match http_server::serve(Arc::new(engine), &opts) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("服务失败：{}", e);
+                    ExitCode::from(1)
+                }
             }
         },
+    }
+}
+
+/// 按 CLI 参数构造自研引擎：给了 --model 就从 .mox 权重加载，否则用内置微模型。
+fn build_engine(args: &cli::CliArgs) -> Result<NativeEngine, String> {
+    match args.model.as_deref() {
+        Some(model) if !model.is_empty() => {
+            let vocab = args.vocab.as_deref().ok_or_else(|| {
+                "加载 .mox 模型需同时指定 --vocab <词表文件>（内置微模型无需此参数）".to_string()
+            })?;
+            let merges = args.merges.as_deref().ok_or_else(|| {
+                "加载 .mox 模型需同时指定 --merges <合并规则文件>".to_string()
+            })?;
+            NativeEngine::from_files(model, vocab, merges).map_err(|e| e.to_string())
+        }
+        _ => NativeEngine::builtin().map_err(|e| e.to_string()),
     }
 }
 
