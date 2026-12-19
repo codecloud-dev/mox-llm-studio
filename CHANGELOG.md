@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.4.0] - 2026-12-19
+
+### 多设备计算架构（内核自研 + 博采众长）
+
+- **方向补充**：自研 ≠ 闭门造车。大量参考 candle `Device`、ggml backend/Q8·Q4、
+  ONNX ExecutionProvider、llama.cpp 层切分等成熟设计，但全部自研实现、零三方依赖；
+  目标是提供比第三方引擎**更多设备、更多量化档位、更多异构策略、更多参数与用法**。
+- `compute::device`：CPU/CUDA/Vulkan/WebGPU/Metal/Hybrid/Auto 设备抽象与真实探测，
+  `software` 路径诚实标注、不冒充硬件加速，`auto` 给出带理由的建议。
+- `compute::backend`：`ComputeBackend` trait + 多线程 CPU（4 路展开点积、`chunks_mut` 行分片）、
+  GPU 软件 SIMT 路径、Hybrid 异构分派；`build_backend()` 工厂，真实硬件后端实现同一 trait 即可接入。
+- `compute::scheduler`：`LayerPlan` + first/last/interleave/even 四种 CPU+GPU 层切分策略。
+- `compute::quant`：Q8/Q4 逐行对称量化（权重内存 1/4、1/8），精度可测，收益来自内存带宽（如实说明）。
+- `compute::context`：模型级计算上下文，把后端+量化权重+真实统计绑定，前向经 `mv()` 统一分派。
+- `nn::model`：可选挂载 `ComputeContext`，所有 matvec 经可插拔后端；无上下文保持向后兼容。
+- `engine_core`：`EngineConfig` 支持设备/量化/线程/异构切分，`EngineInfo` 展示设备与量化，暴露 `stats()`。
+- `cli` / `bin`：新增 `--device` `--quant` `--gpu-layers` `--split`，新增 `devices`（设备探测）、
+  `bench`（6 种配置真实性能基准）命令。
+- `bench`：真实计时与算子计数，输出 CPU/GPU/异构/量化对比，异构用例显示 `GPU/CPU` 两条路径调用数。
+
+### 验证
+
+- `cargo test --all-targets`：107 passed（新增 device/backend/scheduler/quant/context/bench 单测）。
+- 关键一致性测试：CPU 多后端无量化与原路径**逐 token 完全一致**；异构+Q8 两条路径均真实执行。
+- 真跑：`devices` / `bench` / 各设备参数 `smoke` / 异构+量化 `serve`（三端点含 SSE）全部通过。
+- 诚实边界：本沙箱无真实 GPU，`--device cuda` 等走软件 SIMT；微模型上量化收益不明显已如实说明。
+
+### 文档
+
+- README 中英更新多设备定位与"参考但不闭门造车"立场；新增 `docs/compute.md` 架构文档（含参考来源对照）。
+
 ## [0.3.0] - 2026-12-19
 
 ### 方向纠正

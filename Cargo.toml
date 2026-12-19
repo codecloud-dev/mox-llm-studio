@@ -1,8 +1,8 @@
 [package]
 name = "mox-llm-studio"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
-description = "MoX 完全自研内置推理引擎：手写张量/分词/前向/采样/权重格式，零三方依赖，OpenAI 兼容服务。"
+description = "MoX 完全自研内置推理引擎：多设备（CPU/GPU/异构）+ Q8/Q4 量化 + 手写张量/分词/前向/采样，零三方依赖，OpenAI 兼容服务。"
 license = "MIT"
 repository = "https://github.com/codecloud-dev/mox-llm-studio"
 readme = "README.md"

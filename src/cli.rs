@@ -39,6 +39,14 @@ pub struct CliArgs {
     pub vocab: Option<String>,
     /// 自研引擎加载 BPE 合并规则路径。
     pub merges: Option<String>,
+    /// 0.4.0：计算设备（cpu/cuda/vulkan/webgpu/metal/hybrid/auto）。
+    pub device: String,
+    /// 0.4.0：量化级别（f32/q8/q4）。
+    pub quant: String,
+    /// 0.4.0：异构 GPU 层数（0 = 不卸载到 GPU）。
+    pub gpu_layers: usize,
+    /// 0.4.0：异构切分策略（first/last/interleave/even）。
+    pub split: String,
 }
 
 /// 子命令。
@@ -66,6 +74,10 @@ pub enum Command {
     Help,
     /// 显示版本。
     Version,
+    /// 0.4.0：列出探测到的计算设备与可移植路径。
+    Devices,
+    /// 0.4.0：CPU/GPU/异构/量化 性能基准对比。
+    Bench,
 }
 
 /// 解析错误。
@@ -105,6 +117,8 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
         Some("plan") => Command::Plan,
         Some("smoke") => Command::Smoke,
         Some("mfp") => Command::Mfp,
+        Some("devices") => Command::Devices,
+        Some("bench") => Command::Bench,
         Some("help") | Some("-h") | Some("--help") | None => Command::Help,
         Some("--version") | Some("-V") => Command::Version,
         Some(other) => return Err(ParseError::UnknownCommand(other.to_string())),
@@ -138,6 +152,11 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
         seed: parse_u64(env_get("MOX_LLM_SEED").unwrap_or("0"), "MOX_LLM_SEED")?,
         vocab: env_get("MOX_LLM_VOCAB").map(str::to_string),
         merges: env_get("MOX_LLM_MERGES").map(str::to_string),
+        device: env_get("MOX_LLM_DEVICE").unwrap_or("auto").to_string(),
+        quant: env_get("MOX_LLM_QUANT").unwrap_or("f32").to_string(),
+        gpu_layers: parse_u32(env_get("MOX_LLM_GPU_LAYERS").unwrap_or("0"), "MOX_LLM_GPU_LAYERS")?
+            as usize,
+        split: env_get("MOX_LLM_SPLIT").unwrap_or("first").to_string(),
     };
 
     // 命令行覆盖环境变量；`use <name>` 的第一个位置参数是目标后端。
@@ -173,6 +192,10 @@ pub fn parse(argv: &[String], env: &HashMap<String, String>) -> Result<CliArgs, 
             "--seed" => args.seed = parse_u64(&take(key)?, key)?,
             "--vocab" => args.vocab = Some(take(key)?),
             "--merges" => args.merges = Some(take(key)?),
+            "--device" => args.device = take(key)?,
+            "--quant" => args.quant = take(key)?,
+            "--gpu-layers" => args.gpu_layers = parse_u32(&take(key)?, key)? as usize,
+            "--split" => args.split = take(key)?,
             // 位置参数：run 的提示词（收集空格分隔的剩余 token）。
             other if !other.starts_with('-') && args.command == Command::Run => {
                 let mut text = other.to_string();
@@ -243,6 +266,8 @@ pub fn help_text() -> String {
          \x20 moxllm smoke                        自研引擎冒烟：内置微模型真实前向（非 mock）\n\
          \x20 moxllm run [--prompt <文本>]         进程内一次性生成（--seed 可复现）\n\
          \x20 moxllm serve [-p <端口>]             启动 OpenAI 兼容服务（进程内引擎 + 纯 std HTTP）\n\
+         \x20 moxllm devices                      列出探测到的计算设备（CPU/GPU/异构/软件路径）\n\
+         \x20 moxllm bench                         CPU/GPU/异构/量化 真实性能基准对比\n\
          \x20 moxllm help / --help                显示本帮助\n\
          \x20 moxllm --version                    显示版本\n\n\
          兼容层命令（0.1–0.2 多引擎描述/配置，保留供 MFP 协议兼容，不参与真实推理）:\n\
@@ -258,7 +283,11 @@ pub fn help_text() -> String {
          \x20 --merges <路径>          .mox BPE 合并规则（加载自定义模型时必需）\n\
          \x20 --seed <N>               采样种子（确定性复现）\n\
          \x20 --host <地址>            监听地址（默认 127.0.0.1）\n\
-         \x20 -p, --port <端口>        监听端口（默认 8080）\n\n\
+         \x20 -p, --port <端口>        监听端口（默认 8080）\n\
+         \x20 --device <设备>          cpu/cuda/vulkan/webgpu/metal/hybrid[:api[:N]]/auto\n\
+         \x20 --quant <级别>           f32/q8/q4（权重量化，省内存带宽）\n\
+         \x20 --gpu-layers <N>         异构卸载到 GPU 的层数（配合 --device hybrid）\n\
+         \x20 --split <策略>           first/last/interleave/even（异构层切分）\n\n\
          兼容层选项（仅影响 plan/engines/backends，不参与自研推理）:\n\
          \x20 --backend <name>         后端插槽（默认 llama.cpp，兼容层）\n\
          \x20 -e, --engine <id>        引擎：llama-cpp / mlc-llm / onnx-genai（兼容层）\n\
@@ -303,6 +332,27 @@ pub fn engines_text() -> String {
 /// 推理后端插槽列表文本（MFP `inference-backend`）。
 pub fn backends_text(registry: &BackendRegistry) -> String {
     registry.describe()
+}
+
+/// 计算设备列表文本（0.4.0：真实探测 + 软件路径，诚实标注）。
+pub fn devices_text() -> String {
+    use crate::compute::{detect, resolve_auto};
+    let mut s = String::from(
+        "moxllm 计算设备（0.4.0 多设备架构）\n\
+         说明：只报告真实探测到的硬件；software 路径为可移植模拟，不冒充硬件加速。\n\n",
+    );
+    for d in detect() {
+        let flag = if d.available { "可用" } else { "不可用" };
+        s.push_str(&format!(
+            "[{flag}] {:<12} {:<20} 类别={}\n      {}\n",
+            d.id, d.name, d.kind, d.detail
+        ));
+    }
+    let (dev, reason) = resolve_auto();
+    s.push_str(&format!("\nauto 建议：{} —— {}\n", dev.display_name(), reason));
+    s.push_str("\n用法：--device cpu|cuda|vulkan|webgpu|metal|hybrid[:api[:N]]|auto\n");
+    s.push_str("      --quant f32|q8|q4   --gpu-layers N   --split first|last|interleave|even\n");
+    s
 }
 
 /// 特调预设列表文本。

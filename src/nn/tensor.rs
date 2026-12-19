@@ -79,14 +79,13 @@ impl Tensor {
         for i in 0..m {
             let a_row = &self.data[i * k..(i + 1) * k];
             let o_row = &mut out.data[i * n..(i + 1) * n];
-            for p in 0..k {
-                let a = a_row[p];
+            for (p, &a) in a_row.iter().enumerate() {
                 if a == 0.0 {
                     continue;
                 }
                 let b_row = &rhs.data[p * n..(p + 1) * n];
-                for j in 0..n {
-                    o_row[j] += a * b_row[j];
+                for (j, o) in o_row.iter_mut().enumerate() {
+                    *o += a * b_row[j];
                 }
             }
         }
@@ -102,13 +101,9 @@ impl Tensor {
             ));
         }
         let mut out = vec![0.0; self.rows];
-        for i in 0..self.rows {
+        for (i, o) in out.iter_mut().enumerate() {
             let row = &self.data[i * self.cols..(i + 1) * self.cols];
-            let mut sum = 0.0;
-            for p in 0..self.cols {
-                sum += row[p] * v[p];
-            }
-            out[i] = sum;
+            *o = row.iter().zip(v).map(|(a, b)| a * b).sum();
         }
         Ok(out)
     }

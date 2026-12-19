@@ -380,7 +380,7 @@ fn write_json(stream: &TcpStream, status: u16, body: &str) -> Result<(), String>
         "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         status,
         reason,
-        body.as_bytes().len(),
+        body.len(),
         body
     );
     write_raw(stream, resp.as_bytes())

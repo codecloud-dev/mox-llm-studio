@@ -4,7 +4,8 @@
 > 本文是 0.1–0.2 时期为设计自研算子/采样器/参数体系而整理的**第三方引擎调研底稿**，
 > 保留作为算子实现与参数命名的参考（例如采样参数语义、环境变量覆盖机制）。
 > **它不代表当前 runtime 依赖或调用任何第三方引擎**——真实推理全部走 `src/nn/*` + `src/engine_core.rs`。
-> 新接口请优先阅读 [`model-format.md`](model-format.md) 与 [README](../README.md)。
+> 0.4.0 起，多设备计算架构的参考来源与自研对照见 [`compute.md`](compute.md)（candle/ggml/ONNX/llama.cpp 等）。
+> 新接口请优先阅读 [`model-format.md`](model-format.md)、[`compute.md`](compute.md) 与 [README](../README.md)。
 
 ---
 

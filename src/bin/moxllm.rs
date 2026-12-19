@@ -9,10 +9,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use mox_llm_studio::backend::BackendRegistry;
+use mox_llm_studio::bench::{self, BenchInput};
 use mox_llm_studio::cli::{self, Command};
-use mox_llm_studio::engine_core::NativeEngine;
+use mox_llm_studio::compute::device::{Device, GpuApi};
+use mox_llm_studio::compute::quant::QuantKind;
+use mox_llm_studio::compute::scheduler::SplitPolicy;
+use mox_llm_studio::engine_core::{EngineConfig, NativeEngine};
 use mox_llm_studio::http_server::{self, ServerOptions};
 use mox_llm_studio::mfp;
+use mox_llm_studio::nn::tokenizer::Tokenizer;
+use mox_llm_studio::nn::weights::Weights;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +55,22 @@ fn main() -> ExitCode {
         }
         Command::Version => {
             println!("moxllm {}", mox_llm_studio::VERSION);
+            ExitCode::SUCCESS
+        }
+        Command::Devices => {
+            print!("{}", cli::devices_text());
+            ExitCode::SUCCESS
+        }
+        Command::Bench => {
+            let input = BenchInput {
+                prompt: args.prompt.clone().unwrap_or_else(|| "hello".into()),
+                max_new: 16,
+                seed: args.seed,
+                threads: args.threads as usize,
+                gpu_warps: 0,
+            };
+            let results = bench::run_standard(&input);
+            print!("{}", bench::format_report(&results));
             ExitCode::SUCCESS
         }
         Command::Engines => {
@@ -94,6 +116,7 @@ fn main() -> ExitCode {
                 }
             };
             println!("引擎：{} {}（模型 {}）", engine.info().name, engine.info().version, engine.info().model_name);
+            println!("设备：{} ｜ 量化：{}", engine.info().device, engine.info().quant);
             match engine.generate("hello", 8, args.seed) {
                 Ok(gen) => {
                     println!("生成 token：{:?}", gen.token_ids);
@@ -167,8 +190,28 @@ fn main() -> ExitCode {
 }
 
 /// 按 CLI 参数构造自研引擎：给了 --model 就从 .mox 权重加载，否则用内置微模型。
+/// 0.4.0：把 --device/--quant/--gpu-layers/--split/--threads 解析进 EngineConfig。
 fn build_engine(args: &cli::CliArgs) -> Result<NativeEngine, String> {
-    match args.model.as_deref() {
+    let device = if args.gpu_layers > 0 && args.device.eq_ignore_ascii_case("auto") {
+        // 显式给了 GPU 层数但没指定设备 → 自动切到 hybrid。
+        Device::Hybrid {
+            api: GpuApi::Cuda,
+            gpu_layers: args.gpu_layers,
+        }
+    } else {
+        Device::parse(&args.device)?
+    };
+    let quant = QuantKind::parse(&args.quant)?;
+    let split = SplitPolicy::parse(&args.split)?;
+    let config = EngineConfig {
+        device,
+        quant,
+        threads: args.threads as usize,
+        gpu_warps: 0,
+        split,
+    };
+
+    let (weights, tok, name) = match args.model.as_deref() {
         Some(model) if !model.is_empty() => {
             let vocab = args.vocab.as_deref().ok_or_else(|| {
                 "加载 .mox 模型需同时指定 --vocab <词表文件>（内置微模型无需此参数）".to_string()
@@ -176,10 +219,15 @@ fn build_engine(args: &cli::CliArgs) -> Result<NativeEngine, String> {
             let merges = args.merges.as_deref().ok_or_else(|| {
                 "加载 .mox 模型需同时指定 --merges <合并规则文件>".to_string()
             })?;
-            NativeEngine::from_files(model, vocab, merges).map_err(|e| e.to_string())
+            (
+                Weights::load(model).map_err(|e| e.to_string())?,
+                Tokenizer::from_files(vocab, merges).map_err(|e| e.to_string())?,
+                model.rsplit('/').next().unwrap_or(model).to_string(),
+            )
         }
-        _ => NativeEngine::builtin().map_err(|e| e.to_string()),
-    }
+        _ => (Weights::builtin_tiny(), Tokenizer::builtin(), "mox-tiny-builtin".into()),
+    };
+    NativeEngine::with_config(weights, tok, name, config).map_err(|e| e.to_string())
 }
 
 /// 校验并保存默认后端选择。

@@ -109,7 +109,7 @@ impl Tokenizer {
             let mut best: Option<(u32, usize, u32)> = None; // (rank, pos, new_id)
             for i in 0..ids.len().saturating_sub(1) {
                 if let Some(&rank) = self.merges.get(&(ids[i], ids[i + 1])) {
-                    if best.map_or(true, |(br, _, _)| rank < br) {
+                    if best.is_none_or(|(br, _, _)| rank < br) {
                         // 合并后的 token 必须存在于词表。
                         let mut merged = self.id_to_token[ids[i] as usize].clone();
                         merged.extend_from_slice(&self.id_to_token[ids[i + 1] as usize]);

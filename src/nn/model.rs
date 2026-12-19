@@ -11,6 +11,7 @@ use super::sampler::Sampler;
 use super::tensor::{rmsnorm, rope, silu, softmax, Tensor};
 use super::tokenizer::Tokenizer;
 use super::weights::Weights;
+use crate::compute::context::ComputeContext;
 use crate::tuning::SamplingConfig;
 
 /// 逐层 KV 缓存：每层缓存已生成序列的 K、V（[seq, dim]）。
@@ -32,6 +33,10 @@ impl KvCache {
 
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     fn append(&mut self, layer: usize, k: &[f32], v: &[f32]) -> Result<(), String> {
@@ -58,6 +63,8 @@ pub struct Generation {
 pub struct Model {
     w: Weights,
     tok: Tokenizer,
+    /// 可选多设备计算上下文；None 时走原始单路径（向后兼容）。
+    compute: Option<ComputeContext>,
 }
 
 impl Model {
@@ -69,7 +76,33 @@ impl Model {
                 tok.vocab_size()
             ));
         }
-        Ok(Self { w, tok })
+        Ok(Self {
+            w,
+            tok,
+            compute: None,
+        })
+    }
+
+    /// 挂载多设备计算上下文（CPU/GPU/异构 + 量化），使前向走可插拔后端。
+    pub fn with_compute(mut self, ctx: ComputeContext) -> Self {
+        self.compute = Some(ctx);
+        self
+    }
+
+    pub fn compute(&self) -> Option<&ComputeContext> {
+        self.compute.as_ref()
+    }
+
+    /// 统一矩阵×向量分派：有计算上下文走后端（含量化/异构），否则走原始实现。
+    fn mv(&self, name: &str, v: &[f32], layer: usize) -> Result<Vec<f32>, String> {
+        let w = self.w.get(name)?;
+        match &self.compute {
+            Some(ctx) => {
+                let qw = ctx.quantized(name);
+                ctx.record_matvec(w, v, layer, qw)
+            }
+            None => w.matvec(v),
+        }
     }
 
     /// 加载内置微模型（无外部文件），用于自测与演示。
@@ -104,9 +137,9 @@ impl Model {
             // ── 注意力子层 ──
             let norm_w = self.w.get(&format!("{}attn_norm", p))?.row(0);
             let xn = rmsnorm(&x, norm_w, c.rms_eps);
-            let mut q = self.w.get(&format!("{}wq", p))?.matvec(&xn)?;
-            let mut k = self.w.get(&format!("{}wk", p))?.matvec(&xn)?;
-            let v = self.w.get(&format!("{}wv", p))?.matvec(&xn)?;
+            let mut q = self.mv(&format!("{}wq", p), &xn, layer)?;
+            let mut k = self.mv(&format!("{}wk", p), &xn, layer)?;
+            let v = self.mv(&format!("{}wv", p), &xn, layer)?;
             rope(&mut q, hd, pos);
             rope(&mut k, hd, pos);
             cache.append(layer, &k, &v)?;
@@ -131,7 +164,7 @@ impl Model {
                     attn_out[h * hd + d] = val;
                 }
             }
-            let wo = self.w.get(&format!("{}wo", p))?.matvec(&attn_out)?;
+            let wo = self.mv(&format!("{}wo", p), &attn_out, layer)?;
             for i in 0..dim {
                 x[i] += wo[i];
             }
@@ -139,13 +172,13 @@ impl Model {
             // ── 前馈子层 ──
             let norm_w2 = self.w.get(&format!("{}ffn_norm", p))?.row(0);
             let xn2 = rmsnorm(&x, norm_w2, c.rms_eps);
-            let gate = self.w.get(&format!("{}w_gate", p))?.matvec(&xn2)?;
-            let up = self.w.get(&format!("{}w_up", p))?.matvec(&xn2)?;
+            let gate = self.mv(&format!("{}w_gate", p), &xn2, layer)?;
+            let up = self.mv(&format!("{}w_up", p), &xn2, layer)?;
             let mut h = vec![0.0; c.hidden_dim];
             for i in 0..c.hidden_dim {
                 h[i] = silu(gate[i]) * up[i];
             }
-            let down = self.w.get(&format!("{}w_down", p))?.matvec(&h)?;
+            let down = self.mv(&format!("{}w_down", p), &h, layer)?;
             for i in 0..dim {
                 x[i] += down[i];
             }
@@ -153,7 +186,8 @@ impl Model {
 
         let final_norm = self.w.get("final_norm")?.row(0);
         let x = rmsnorm(&x, final_norm, c.rms_eps);
-        self.w.get("lm_head")?.matvec(&x)
+        // lm_head 不属于任何 Transformer 层，用 layers 索引作为哨兵（异构分派落在 CPU）。
+        self.mv("lm_head", &x, c.n_layers)
     }
 
     /// 从 prompt 生成 token。
@@ -253,5 +287,64 @@ mod tests {
         let logits = m.forward_token(0, 0, &mut cache).unwrap();
         assert_eq!(logits.len(), m.config().vocab_size);
         assert!(logits.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn compute_backend_produces_same_greedy_as_original() {
+        use crate::compute::context::ComputeContext;
+        use crate::compute::device::Device;
+        use crate::compute::quant::QuantKind;
+        use crate::compute::scheduler::SplitPolicy;
+
+        let cfg = SamplingConfig {
+            temperature: 0.0,
+            ..Default::default()
+        };
+        let plain = Model::builtin().unwrap();
+        let expect = plain.generate("hello", 4, &cfg, 7).unwrap();
+
+        // 纯 CPU 多后端（无量化）应与原始路径逐 token 一致。
+        let w = crate::nn::weights::Weights::builtin_tiny();
+        let ctx = ComputeContext::new(
+            &Device::Cpu,
+            &w,
+            QuantKind::F32,
+            2,
+            2,
+            SplitPolicy::First,
+        )
+        .unwrap();
+        let accelerated = Model::new(w, crate::nn::tokenizer::Tokenizer::builtin())
+            .unwrap()
+            .with_compute(ctx);
+        let got = accelerated.generate("hello", 4, &cfg, 7).unwrap();
+        assert_eq!(got.token_ids, expect.token_ids);
+        assert!(accelerated.compute().unwrap().stats_snapshot().cpu_matvec_calls > 0);
+    }
+
+    #[test]
+    fn hybrid_quantized_generation_is_finite() {
+        use crate::compute::context::ComputeContext;
+        use crate::compute::device::{Device, GpuApi};
+        use crate::compute::quant::QuantKind;
+        use crate::compute::scheduler::SplitPolicy;
+
+        let w = crate::nn::weights::Weights::builtin_tiny();
+        let ctx = ComputeContext::new(
+            &Device::Hybrid { api: GpuApi::Cuda, gpu_layers: 1 },
+            &w,
+            QuantKind::Q8,
+            2,
+            2,
+            SplitPolicy::First,
+        )
+        .unwrap();
+        let m = Model::new(w, crate::nn::tokenizer::Tokenizer::builtin())
+            .unwrap()
+            .with_compute(ctx);
+        let out = m.generate("hello", 4, &SamplingConfig::default(), 3).unwrap();
+        assert_eq!(out.token_ids.len(), 4);
+        let s = m.compute().unwrap().stats_snapshot();
+        assert!(s.gpu_matvec_calls > 0 && s.cpu_matvec_calls > 0, "异构应两条路径都跑到");
     }
 }
