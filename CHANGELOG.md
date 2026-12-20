@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.0.0100] - 2026-12-20
+
+> 版本规则升级：在现有版本后追加第四段 4 位小数，按改动规模分级（大改仓 `.0100` / 小改仓 `.0001`）。本仓是**完全自研、内置、零三方依赖的推理引擎**（非第三方引擎调度壳，也非小模型），按大改仓 `0.4.0 → 0.4.0.0100`，tag `v0.4.0.0100`。Cargo semver 不接受四段（实测 `cargo build` 报 `unexpected character '.' after patch version number`），故 `Cargo.toml` / `Cargo.lock` 保持三段 `0.4.0`；四段版本以 `src/lib.rs` 的 `VERSION` 常量、`moxllm --version`、README、本 CHANGELOG、tag / Release 为准。
+
+### 新增
+
+- `docs/edge-deployment.md`：端侧部署形态文档，覆盖 Android ARM64 NEON（纯安全 Rust，编译器自动向量化）、CPU-only 快速路径、CPU+GPU 异构层切分、Q8/Q4 低比特、WES 休眠释放、温控/电池治理、zero-silent-fallback，附 `moxllm devices` / `moxllm bench` 等真机可复制命令；明确"自研内核 + 博采众长"立场与零三方依赖边界。
+
+### 变更
+
+- `src/lib.rs` 的 `VERSION` 常量 `0.4.0 → 0.4.0.0100`，`moxllm --version` 输出四段。
+- moxsh-suite 兼容矩阵以大改仓 `.0100` 登记本仓目标版本；真正排除的是未克隆的小模型仓 `molecule-lm`。
+
+### 验证
+
+- `cargo test --all-targets`：**107 passed / 0 failed / 0 ignored**，与 0.4.0 持平。
+- `cargo build` 对四段版本报 `unexpected character '.' after patch version number`（已实测），因此 `Cargo.toml` / `Cargo.lock` 保持三段 `0.4.0`，四段只在 `VERSION` 常量与文档 / tag / Release 体现。
+
 ## [0.4.0] - 2026-12-19
 
 ### 多设备计算架构（内核自研 + 博采众长）

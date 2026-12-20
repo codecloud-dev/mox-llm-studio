@@ -30,4 +30,4 @@ pub mod server;
 pub mod tuning;
 
 /// 核心库版本（与 Cargo.toml 对齐，GUI 关于页展示）。
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.4.0.0100";

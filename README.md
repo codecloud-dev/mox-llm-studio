@@ -100,12 +100,12 @@ moxsh-terminal 的 AI 插件已经接通 5 家云端服务商（DeepSeek / 智�
 | **真实基准** | 6 种配置 CPU/GPU/异构/量化同题对比，统计来自真实算子计数 | `moxllm bench` |
 | **自动选择** | `auto` 按探测结果给建议，用户可随时用 `--device` 覆盖 | `--device auto` |
 
-**诚实说明**：当前沙箱无真实 GPU，`--device cuda` 等走的是**软件 SIMT 路径**（明确标注为 `software`，不冒充硬件加速）；真实硬件后端需启用对应 feature，接口与现有完全一致。量化在内置微模型（dim=32）上收益不明显甚至略慢，因为模型太小、反量化开销大于带宽节省；**在大模型上才会体现内存带宽优势**。详见 [`docs/compute.md`](docs/compute.md)。
+**诚实说明**：当前沙箱无真实 GPU，`--device cuda` 等走的是**软件 SIMT 路径**（明确标注为 `software`，不冒充硬件加速）；真实硬件后端需启用对应 feature，接口与现有完全一致。量化在内置微模型（dim=32）上收益不明显甚至略慢，因为模型太小、反量化开销大于带宽节省；**在大模型上才会体现内存带宽优势**。详见 [`docs/compute.md`](docs/compute.md)；端侧部署（ARM64 NEON / 异构切分 / WES 休眠 / 温控电池 / zero-silent-fallback）见 [`docs/edge-deployment.md`](docs/edge-deployment.md)。
 
 ## 快速开始（CLI）
 
 ```bash
-# 查看版本（0.4.0）
+# 查看版本（0.4.0.0100）
 moxllm --version
 
 # 探测计算设备（真实硬件 + 软件路径，诚实标注）

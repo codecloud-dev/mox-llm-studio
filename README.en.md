@@ -90,12 +90,12 @@ Kernel / tokenizer / sampler / weights / compute backends / HTTP / CLI parsing a
 | **Real benchmark** | 6 configurations compared, stats from real operator counts | `moxllm bench` |
 | **Auto selection** | `auto` suggests based on detection; override anytime with `--device` | `--device auto` |
 
-**Honest note**: this sandbox has no real GPU, so `--device cuda` etc. run the **software SIMT path** (labeled `software`, never presented as hardware acceleration). Quantization shows little gain on the tiny builtin model (dim=32) — its benefit appears on large models. See [`docs/compute.md`](docs/compute.md).
+**Honest note**: this sandbox has no real GPU, so `--device cuda` etc. run the **software SIMT path** (labeled `software`, never presented as hardware acceleration). Quantization shows little gain on the tiny builtin model (dim=32) — its benefit appears on large models. See [`docs/compute.md`](docs/compute.md); edge deployment (ARM64 NEON, heterogeneous split, WES sleep, thermal/battery, zero-silent-fallback) is in [`docs/edge-deployment.md`](docs/edge-deployment.md).
 
 ## Quick start (CLI)
 
 ```bash
-moxllm --version                       # 0.4.0
+moxllm --version                       # 0.4.0.0100
 moxllm devices                         # detect compute devices (real + software, honestly labeled)
 moxllm smoke                           # builtin tiny model, real forward pass (not mock)
 moxllm smoke --device cpu --quant q8 --threads 4
